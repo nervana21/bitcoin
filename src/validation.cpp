@@ -695,7 +695,7 @@ bool IsBlockMutated(util::log::Logger* logger, const CBlock& block, bool check_w
         // Note: This is not a consensus change as this only applies to blocks that
         // don't have a coinbase transaction and would therefore already be invalid.
         return std::any_of(block.vtx.begin(), block.vtx.end(),
-                           [](auto& tx) { return GetSerializeSize(TX_NO_WITNESS(tx)) == 64; });
+                           [](auto& tx) { return GetSerializeSize(TX_NO_WITNESS(tx)) == INVALID_TX_NONWITNESS_SIZE; });
     } else {
         // Theoretically it is still possible for a block with a 64 byte
         // coinbase transaction to be mutated but we neglect that possibility
@@ -802,8 +802,12 @@ bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, cons
                                       pindexPrev->GetMedianTimePast() :
                                       block.GetBlockTime()};
 
-    // Check that all transactions are finalized
+    // Check that no transaction is 64-byte and that all transactions are finalized.
+    const bool check_txs_size{DeploymentActiveAfter(pindexPrev, params, versionbitscache, Consensus::DEPLOYMENT_CONSENSUSCLEANUP)};
     for (const auto& tx : block.vtx) {
+        if (check_txs_size && GetSerializeSize(TX_NO_WITNESS(tx)) == INVALID_TX_NONWITNESS_SIZE) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-size", "block contains a 64 bytes transaction");
+        }
         if (!IsFinalTx(*tx, nHeight, nLockTimeCutoff)) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-nonfinal", "non-final transaction");
         }
