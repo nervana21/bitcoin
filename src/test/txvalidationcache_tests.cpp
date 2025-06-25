@@ -49,10 +49,7 @@ struct DoubleSpendSetup : public Dersig100Setup {
     // A double-spend of a mature coinbase txn.
     const std::vector<CMutableTransaction> spends{MakeSpend(11 * CENT), MakeSpend(12 * CENT)};
 
-    bool ToMemPool(const CMutableTransaction& tx)
-    {
-        LOCK(cs_main);
-
+    const auto ToMemPool = [this](const CMutableTransaction& tx) {
         auto [result, flush_result]{ProcessTransaction(MakeTransactionRef(tx), m_node)};
         BOOST_CHECK(flush_result);
         return result.m_result_type == MempoolAcceptResult::ResultType::VALID;
