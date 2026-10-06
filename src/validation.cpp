@@ -4554,7 +4554,7 @@ MempoolAcceptResult ChainstateManager::ProcessTransaction(const CTransactionRef&
     return result;
 }
 
-bool ChainstateManager::CheckTxAgainstTip(const CTransaction& tx, TxValidationState& state)
+bool ChainstateManager::CheckTxAtTip(const CTransaction& tx, TxValidationState& state)
 {
     AssertLockHeld(cs_main);
     state = TxValidationState{};

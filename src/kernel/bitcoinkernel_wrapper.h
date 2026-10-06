@@ -1500,6 +1500,16 @@ public:
         return BlockValidationState{state};
     }
 
+    bool CheckTxAtTip(const Transaction& tx, TxValidationState& state)
+    {
+        return btck_check_tx_at_tip(get(), tx.get(), state.get()) == 1;
+    }
+
+    [[deprecated("Use CheckTxAtTip")]] bool CheckTx(const Transaction& tx, TxValidationState& state)
+    {
+        return CheckTxAtTip(tx, state);
+    }
+
     ChainView GetChain() const
     {
         return ChainView{btck_chainstate_manager_get_active_chain(get())};

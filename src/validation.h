@@ -1334,7 +1334,7 @@ public:
      * tip's block script flags. Does not consult a mempool and does not write
      * the UTXO set.
      */
-    [[nodiscard]] bool CheckTxAgainstTip(const CTransaction& tx, TxValidationState& state)
+    [[nodiscard]] bool CheckTxAtTip(const CTransaction& tx, TxValidationState& state)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     //! Load the block tree and coins database from disk, initializing state if we're running with -reindex
