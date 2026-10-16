@@ -105,7 +105,7 @@ using kernel::CCoinsStats;
 using kernel::CoinStatsHashType;
 
 using interfaces::BlockRef;
-using node::BlockManager;
+using kernel::BlockManager;
 using node::GetBlockFilterIndex;
 using node::NodeContext;
 using node::SnapshotMetadata;
@@ -1019,7 +1019,7 @@ CoinStatsHashType ParseHashType(std::string_view hash_type_input)
  *
  * @param[in] coin_stats_index The coinstatsindex to use, or nullptr to compute the statistics from the view.
  */
-static std::optional<kernel::CCoinsStats> GetUTXOStats(const CCoinsViewDB& view, node::BlockManager& blockman,
+static std::optional<kernel::CCoinsStats> GetUTXOStats(const CCoinsViewDB& view, kernel::BlockManager& blockman,
                                                        const CoinStatsIndex* coin_stats_index,
                                                        kernel::CoinStatsHashType hash_type,
                                                        const std::function<void()>& interruption_point = {},
