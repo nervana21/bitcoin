@@ -16,7 +16,6 @@
 #include <tuple>
 
 class CBlockIndex;
-class Chainstate;
 class CTxMemPool;
 class TxIndex;
 namespace Consensus {
@@ -25,7 +24,9 @@ struct Params;
 
 namespace kernel {
 class BlockManager;
+class Chainstate;
 }
+using kernel::Chainstate;
 namespace node {
 struct NodeContext;
 
