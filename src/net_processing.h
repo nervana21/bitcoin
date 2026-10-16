@@ -29,7 +29,10 @@ class AddrMan;
 class BlockFilterIndex;
 enum class BlockFilterType : uint8_t;
 class CTxMemPool;
+namespace kernel {
 class ChainstateManager;
+} // namespace kernel
+using kernel::ChainstateManager;
 class BanMan;
 class CBlockIndex;
 class CScheduler;

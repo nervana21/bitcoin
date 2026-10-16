@@ -24,9 +24,10 @@ class CBlockIndex;
 class CChainParams;
 namespace kernel {
 class Chainstate;
+class ChainstateManager;
 } // namespace kernel
 using kernel::Chainstate;
-class ChainstateManager;
+using kernel::ChainstateManager;
 
 namespace Consensus {
 struct Params;
