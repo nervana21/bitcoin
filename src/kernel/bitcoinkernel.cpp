@@ -1681,7 +1681,7 @@ int btck_check_tx_at_tip(
     return ok ? 1 : 0;
 }
 
-btck_BlockValidationState* btck_chainstate_manager_process_block_header(
+btck_BlockValidationState* btck_accept_header(
     btck_ChainstateManager* chainstate_manager,
     const btck_BlockHeader* header)
 {
@@ -1693,7 +1693,7 @@ btck_BlockValidationState* btck_chainstate_manager_process_block_header(
         assert(result == btck_BlockValidationState::get(state).IsValid());
         return state;
     } catch (const std::exception& e) {
-        LogError("Failed to process block header: %s", e.what());
+        LogError("Failed to accept block header: %s", e.what());
         return nullptr;
     }
 }
