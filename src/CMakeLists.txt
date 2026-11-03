@@ -197,6 +197,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   script/parsing.cpp
   script/sign.cpp
   script/signingprovider.cpp
+  script/solver.cpp
   util/bip32.cpp
   util/bytevectorhash.cpp
   util/sock.cpp
