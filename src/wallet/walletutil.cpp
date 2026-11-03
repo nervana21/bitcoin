@@ -122,8 +122,6 @@ void UpdateWalletSetting(interfaces::Chain& chain,
 }
 
 WalletDescriptor GenerateWalletDescriptor(const CExtPubKey& master_key, const OutputType& addr_type, bool internal, const CChainParams& params)
-||||||| parent of 3714b83b24 (wallet: pass chainparams into descriptor generation)
-WalletDescriptor GenerateWalletDescriptor(const CExtPubKey& master_key, const OutputType& addr_type, bool internal, const CChainParams& params)
 {
     int64_t creation_time = GetTime();
 
