@@ -26,7 +26,7 @@
 #include <netbase.h>
 #include <netgroup.h>
 #include <node/eviction.h>
-#include <node/interface_ui.h>
+#include <common/interface_ui.h>
 #include <prevector.h>
 #include <protocol.h>
 #include <pubkey.h>

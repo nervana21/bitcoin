@@ -9,7 +9,7 @@
 #include <chainparams.h>
 #include <interfaces/node.h>
 #include <key_io.h>
-#include <node/interface_ui.h>
+#include <common/interface_ui.h>
 #include <node/types.h>
 #include <qt/addresstablemodel.h>
 #include <qt/bitcoinunits.h>
