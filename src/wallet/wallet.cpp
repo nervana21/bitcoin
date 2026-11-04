@@ -367,6 +367,7 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
 
     DatabaseOptions options;
     ReadDatabaseArgs(*context.args, options);
+    options.network_magic = context.chain->getMessageStart();
     options.require_existing = true;
 
     const fs::path wallet_path = fsbridge::AbsPathJoin(GetWalletDir(), fs::u8path(wallet_name));

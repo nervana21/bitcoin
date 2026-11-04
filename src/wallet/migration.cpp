@@ -480,7 +480,7 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
                     // Parse the descriptor
                     FlatSigningProvider keys;
                     std::string parse_err;
-                    std::vector<std::unique_ptr<Descriptor>> descs = Parse(desc_str, keys, parse_err, /*require_checksum=*/ true);
+                    std::vector<std::unique_ptr<Descriptor>> descs = Parse(desc_str, keys, parse_err, wallet.GetChainParams(), /*require_checksum=*/ true);
                     // LegacyDataSPKM should not produce invalid, multipath, or ranged watch-only descriptors.
                     assert(descs.size() == 1);
                     assert(!descs.at(0)->IsRange());
