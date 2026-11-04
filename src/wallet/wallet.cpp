@@ -435,8 +435,9 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
     return wallet;
 }
 
-CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
+CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database, const CChainParams& chain_params)
     : m_chain(chain),
+      m_chain_params(&chain_params),
       m_name(name),
       m_database(std::move(database)),
       m_scanner(std::make_unique<ChainScanner>(*this))
@@ -2866,7 +2867,7 @@ std::shared_ptr<CWallet> CWallet::CreateNew(WalletContext& context, const std::s
     const auto start{SteadyClock::now()};
     // TODO: Can't use std::make_shared because we need a custom deleter but
     // should be possible to use std::allocate_shared.
-    std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), FlushAndDeleteWallet);
+    std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database), *Assert(context.chain_params)), FlushAndDeleteWallet);
 
     if (!LoadWalletArgs(walletInstance, context, error, warnings)) {
         return nullptr;
@@ -2926,7 +2927,7 @@ std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std
     const std::string& walletFile = database->Filename();
 
     const auto start{SteadyClock::now()};
-    std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), FlushAndDeleteWallet);
+    std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database), *Assert(context.chain_params)), FlushAndDeleteWallet);
 
     if (!LoadWalletArgs(walletInstance, context, error, warnings)) {
         return nullptr;
@@ -3158,9 +3159,7 @@ std::string CWallet::GetChainTypeString() const
 
 const CChainParams& CWallet::GetChainParams() const
 {
-    // Address encoding needs full CChainParams. Wallet / tool process calls
-    // SelectParams before wallet use; interfaces::Chain does not expose this type.
-    return Params();
+    return *Assert(m_chain_params);
 }
 
 bool CWallet::IsLocked() const

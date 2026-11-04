@@ -16,6 +16,7 @@
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
+#include <chainparams.h>
 #include <wallet/wallet.h>
 
 #include <array>
@@ -112,7 +113,7 @@ private:
         m_cursors.fill(0);
         m_change_cursors.fill(0);
 
-        wallet = std::make_shared<CWallet>(&m_chain, m_name, CreateMockableWalletDatabase());
+        wallet = std::make_shared<CWallet>(&m_chain, m_name, CreateMockableWalletDatabase(), Params());
         {
             LOCK(wallet->cs_wallet);
             wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
