@@ -510,23 +510,39 @@ class LogConnection : public util::log::Logger
 {
     const btck_LogCallback m_fn;
     const UserData m_user_data;
-    //! Serializes invocations of the callback.
+    //! Protects m_removed and m_in_flight bookkeeping. Not held while the callback runs.
     mutable StdMutex m_mutex;
     //! Entries below this level are not delivered.
     std::atomic<util::log::Level> m_min_level{util::log::Level::Info};
     //! Number of contexts using this connection.
     std::atomic<int> m_uses{0};
+    //! Set under m_mutex when destruction starts, so that Log() starts no new invocations.
+    bool m_removed GUARDED_BY(m_mutex){false};
+    //! Number of running invocations, changed under m_mutex. Destruction waits for this to reach
+    //! zero before destroying user_data, so Log() can call the callback without holding m_mutex.
+    mutable std::atomic<int> m_in_flight{0};
+    //! Connection whose callback is running on this thread, used to detect a callback destroying itself.
+    static inline thread_local const LogConnection* t_running{nullptr};
 
 public:
     //! Construct a connection without a callback, which discards all entries.
     LogConnection() : m_fn{nullptr}, m_user_data{nullptr, {nullptr}} {}
     //! Construct a connection that delivers entries to fn. Takes ownership of user_data.
     LogConnection(btck_LogCallback fn, UserData user_data) : m_fn{fn}, m_user_data{std::move(user_data)} {}
-    ~LogConnection()
+    ~LogConnection() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
     {
         // Contexts refer to the connection they use, so it must outlive them (see
         // btck_context_options_set_logger). Abort instead of leaving them with a dangling pointer.
         assert(m_uses == 0);
+        // Destroying a connection from inside its own callback would wait below forever.
+        assert(t_running != this);
+        {
+            STDLOCK(m_mutex);
+            m_removed = true;
+        }
+        for (int n; (n = m_in_flight) != 0;) m_in_flight.wait(n);
+        // Taking m_mutex waits for Log() to finish decrementing m_in_flight.
+        STDLOCK(m_mutex);
     }
     LogConnection(const LogConnection&) = delete;
     LogConnection& operator=(const LogConnection&) = delete;
@@ -540,8 +556,8 @@ public:
     {
         return m_fn && level >= m_min_level.load(std::memory_order_relaxed);
     }
-    //! Deliver the entry to the callback if ShouldLog() passes for its level. Exceptions from the
-    //! callback are swallowed.
+    //! Deliver the entry to the callback if ShouldLog() passes for its level, without holding
+    //! m_mutex while the callback runs. Exceptions from the callback are swallowed.
     void Log(const util::log::Entry& entry) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 };
 
@@ -667,12 +683,23 @@ void LogConnection::Log(const util::log::Entry& entry) const
 {
     if (!ShouldLog(entry.level)) return;
 
-    STDLOCK(m_mutex);
+    // Hold m_mutex only for bookkeeping. The callback runs without it, so a callback can log or
+    // destroy other kernel objects without deadlocking.
+    {
+        STDLOCK(m_mutex);
+        if (m_removed) return;
+        ++m_in_flight;
+    }
+    const LogConnection* outer{std::exchange(t_running, this)};
     try {
         m_fn(m_user_data.get(), btck_LogEntry::ref(&entry));
     } catch (...) {
-        // Can't log the error here because we're already inside the logging path (would
-        // deadlock on m_mutex).
+        // Can't log the error here because we're already inside the logging path.
+    }
+    t_running = outer;
+    {
+        STDLOCK(m_mutex);
+        if (--m_in_flight == 0) m_in_flight.notify_all();
     }
 }
 
