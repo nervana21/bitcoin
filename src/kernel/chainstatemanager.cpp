@@ -2367,6 +2367,11 @@ bool kernel::ChainstateManager::ResetBlockIndex()
     ResetBlockSequenceCounters();
     m_clock_now_seconds.store(std::chrono::seconds{0}, std::memory_order_relaxed);
 
+    // Tip-door reuse: script cache is keyed without spent scriptPubKeys.
+    // Clear so a prior ValidateBlock/ConnectBlock hit cannot leak across
+    // independent CoinsDb fills after the index scrub.
+    m_validation_cache.m_script_execution_cache.TestOnlyReset();
+
     if (ActiveChainstate().setBlockIndexCandidates.size() != 1) {
         return false;
     }
@@ -2690,6 +2695,12 @@ BlockValidationState kernel::ChainstateManager::ValidateBlock(
         if (state.IsValid()) NONFATAL_UNREACHABLE();
         return state;
     }
+
+    // ConnectBlock(fJustCheck) caches script success under wtxid+flags only.
+    // Caller CoinsDb can change spent scriptPubKeys under the same spend tx
+    // (tip-door validate_block). Drop cached hits so synthetic coins cannot
+    // inherit a prior OK. Same scrub as process_new_block / connect_block fuzz.
+    m_validation_cache.m_script_execution_cache.TestOnlyReset();
 
     // Needs to be mutable for ConnectBlock, but is not actually mutated with fJustCheck
     CBlockIndex* index_mut{const_cast<CBlockIndex*>(&index)};

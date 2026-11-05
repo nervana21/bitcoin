@@ -773,29 +773,29 @@ struct btck_ScriptTraceFrame: Handle<btck_ScriptTraceFrame, ScriptTraceFrame> {}
 struct btck_ScriptEvalStack : Handle<btck_ScriptEvalStack, std::span<const std::vector<unsigned char>>> {};
 struct btck_ScriptEvalStackItem : Handle<btck_ScriptEvalStackItem, std::vector<unsigned char>> {};
 
+//! Cache over a caller-filled btck_CoinsDb map. No copy of the map; FetchCoinFromBase
+//! looks up by reference and skips spent markers. Intra-block outpoints are omitted
+//! (BIP30 incomplete here).
 class CoinsViewBlock : public CCoinsViewCache
 {
 private:
-    btck_FetchCoin m_coin_fetcher;
-    void* m_user_data;
-    // Omit any queries for the self-spends as done by the BIP30 checks - we don't have enough information for them anyway.
+    const std::map<COutPoint, Coin>& m_coins;
     std::unordered_set<Txid, SaltedTxidHasher> m_block_txids;
 
     std::optional<Coin> FetchCoinFromBase(const COutPoint& outpoint) const override
     {
         if (m_block_txids.contains(outpoint.hash)) return std::nullopt;
-        btck_Coin* coin{m_coin_fetcher(m_user_data, btck_TransactionOutPoint::ref(&outpoint))};
-        if (!coin) return std::nullopt;
-        std::optional<Coin> result{std::move(btck_Coin::get(coin))};
-        delete coin;
-        return result;
+        // Spent marker (nValue == -1) must not enter FetchCoin: Assert(!IsSpent()).
+        if (auto it{m_coins.find(outpoint)}; it != m_coins.end() && !it->second.IsSpent()) {
+            return it->second;
+        }
+        return std::nullopt;
     }
 
 public:
-    CoinsViewBlock(const CBlock& block, btck_FetchCoin coin_fetcher, void* user_data)
+    CoinsViewBlock(const CBlock& block, const std::map<COutPoint, Coin>& coins)
         : CCoinsViewCache(&CoinsViewEmpty::Get()),
-          m_coin_fetcher{coin_fetcher},
-          m_user_data{user_data}
+          m_coins{coins}
     {
         SetBestBlock(block.hashPrevBlock);
 
@@ -2187,8 +2187,12 @@ btck_CoinsDb* btck_coinsdb_create()
 
 int btck_coinsdb_add(btck_CoinsDb* coins_db, const btck_TransactionOutPoint* out_point, const btck_Coin* coin)
 {
+    const Coin& entry{btck_Coin::get(coin)};
+    // CoinsDb holds unspent UTXOs only. A spent marker would break ValidateBlock
+    // when CoinsViewBlock feeds FetchCoin (bitcoinfuzz crash-b4a935a6).
+    if (entry.IsSpent()) return -1;
     auto& map{btck_CoinsDb::get(coins_db)};
-    const auto& [it, inserted]{map.try_emplace(btck_TransactionOutPoint::get(out_point), btck_Coin::get(coin))};
+    const auto& [it, inserted]{map.try_emplace(btck_TransactionOutPoint::get(out_point), entry)};
     (void)it;
     return inserted ? 0 : -1;
 }
@@ -2273,14 +2277,13 @@ int btck_chainstate_manager_validate_block(
     btck_ChainstateManager* chainstate_manager,
     const btck_Block* _block,
     const btck_BlockTreeEntry* entry,
-    btck_FetchCoin coin_fetcher,
-    void* user_data,
+    const btck_CoinsDb* coins_db,
     btck_BlockValidationState* state)
 {
     const CBlock& block{*btck_Block::get(_block)};
 
     try {
-        CoinsViewBlock coins{block, coin_fetcher, user_data};
+        CoinsViewBlock coins{block, btck_CoinsDb::get(coins_db)};
         auto& chainman{*btck_ChainstateManager::get(chainstate_manager).m_chainman};
         btck_BlockValidationState::get(state) = chainman.ValidateBlock(block, btck_BlockTreeEntry::get(entry), coins);
     } catch (const std::exception& e) {

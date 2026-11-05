@@ -1065,11 +1065,13 @@ BOOST_AUTO_TEST_CASE(logging_callback_reentry_tests)
     std::optional<Context> context;
     Logger logger{std::make_unique<ActionLog>([&] {
         // Nested log on the same connection, then destroy the context from inside the callback.
-        LogContextError(*context);        context.reset();
+        LogContextError(*context);
+        context.reset();
     }, entries)};
     context.emplace(ContextWithLogger(logger));
     LogContextError(*context);
-    BOOST_CHECK(!context);    BOOST_CHECK_GE(entries, 2);
+    BOOST_CHECK(!context);
+    BOOST_CHECK_GE(entries, 2);
 }
 
 //! A callback can destroy a different connection from inside itself.
@@ -1897,37 +1899,22 @@ BOOST_AUTO_TEST_CASE(btck_block_manager_prune_to_target_tests)
     BOOST_CHECK(blockman.ReadBlock(chain.GetByHeight(chain.Height() - PRUNE_KEEP_BLOCKS + 1)));
 }
 
-class BlockSpentCoinFetcher : public CoinFetcher
+CoinsDb MakeSpentCoinsDb(const Block& block, const BlockSpentOutputs& block_spent_outputs)
 {
-private:
-    std::vector<std::pair<OutPoint, Coin>> m_coins;
-
-public:
-    BlockSpentCoinFetcher() = default;
-
-    BlockSpentCoinFetcher(const Block& block, const BlockSpentOutputs& block_spent_outputs)
-    {
-        size_t undo_index{0};
-        for (const auto transaction : block.Transactions()) {
-            if (transaction.IsCoinbase()) continue;
-            TransactionSpentOutputsView tx_undo{block_spent_outputs.GetTxSpentOutputs(undo_index)};
-            ++undo_index;
-            size_t input_index{0};
-            for (const auto input : transaction.Inputs()) {
-                m_coins.emplace_back(input.OutPoint(), Coin{tx_undo.GetCoin(input_index)});
-                ++input_index;
-            }
+    CoinsDb coins_db;
+    size_t undo_index{0};
+    for (const auto transaction : block.Transactions()) {
+        if (transaction.IsCoinbase()) continue;
+        TransactionSpentOutputsView tx_undo{block_spent_outputs.GetTxSpentOutputs(undo_index)};
+        ++undo_index;
+        size_t input_index{0};
+        for (const auto input : transaction.Inputs()) {
+            BOOST_CHECK(coins_db.Add(input.OutPoint(), tx_undo.GetCoin(input_index)));
+            ++input_index;
         }
     }
-
-    std::optional<Coin> FetchCoin(OutPointView out_point) override
-    {
-        for (const auto& [stored, coin] : m_coins) {
-            if (stored == out_point) return coin;
-        }
-        return std::nullopt;
-    }
-};
+    return coins_db;
+}
 
 BOOST_AUTO_TEST_CASE(btck_chainman_regtest_tests)
 {
@@ -2041,10 +2028,10 @@ BOOST_AUTO_TEST_CASE(btck_chainman_regtest_tests)
         }
 
         BlockSpentOutputs block_spent_outputs{blockman.ReadBlockSpentOutputs(block_tree_entry)};
-        BlockSpentCoinFetcher coin_fetcher{*block, block_spent_outputs};
+        CoinsDb coins_db{MakeSpentCoinsDb(*block, block_spent_outputs)};
 
         BlockValidationState state{};
-        BOOST_CHECK(chainman->ValidateBlock(*block, block_tree_entry, coin_fetcher, state));
+        BOOST_CHECK(chainman->ValidateBlock(*block, block_tree_entry, coins_db, state));
         BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::VALID);
         BOOST_CHECK_EQUAL(state.GetBlockValidationResult(), BlockValidationResult::UNSET);
 
@@ -2072,12 +2059,12 @@ BOOST_AUTO_TEST_CASE(btck_chainman_regtest_tests)
             BOOST_CHECK_EQUAL(header_state.GetValidationMode(), ValidationMode::VALID);
             BlockTreeEntry entry{*chainman2->GetBlockTreeEntry(block.GetHash())};
 
-            BlockSpentCoinFetcher coin_fetcher{block, block_spent_outputs};
+            CoinsDb coins_db{MakeSpentCoinsDb(block, block_spent_outputs)};
             BlockValidationState state;
-            BOOST_CHECK(chainman2->ValidateBlock(block, entry, coin_fetcher, state));
+            BOOST_CHECK(chainman2->ValidateBlock(block, entry, coins_db, state));
             BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::VALID);
             // Validate again to ensure there is no lingering state
-            BOOST_CHECK(chainman2->ValidateBlock(block, entry, coin_fetcher, state));
+            BOOST_CHECK(chainman2->ValidateBlock(block, entry, coins_db, state));
             BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::VALID);
         }
 
@@ -2085,18 +2072,18 @@ BOOST_AUTO_TEST_CASE(btck_chainman_regtest_tests)
             // Validate with no coins
             BlockValidationState state;
             BlockTreeEntry entry{*chainman2->GetBlockTreeEntry(blocks[205].first.GetHash())};
-            BlockSpentCoinFetcher empty_fetcher{};
-            BOOST_CHECK(!chainman2->ValidateBlock(blocks[205].first, entry, empty_fetcher, state));
+            CoinsDb empty_db;
+            BOOST_CHECK(!chainman2->ValidateBlock(blocks[205].first, entry, empty_db, state));
             BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::INVALID);
             BOOST_CHECK_EQUAL(state.GetBlockValidationResult(), BlockValidationResult::CONSENSUS);
         }
 
         {
             // Validate with an incorrect set of coins
-            BlockSpentCoinFetcher wrong_fetcher{blocks[205].first, blocks[205].second};
+            CoinsDb wrong_db{MakeSpentCoinsDb(blocks[205].first, blocks[205].second)};
             BlockValidationState state;
             BlockTreeEntry entry{*chainman2->GetBlockTreeEntry(blocks[204].first.GetHash())};
-            BOOST_CHECK(!chainman2->ValidateBlock(blocks[204].first, entry, wrong_fetcher, state));
+            BOOST_CHECK(!chainman2->ValidateBlock(blocks[204].first, entry, wrong_db, state));
             BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::INVALID);
             BOOST_CHECK_EQUAL(state.GetBlockValidationResult(), BlockValidationResult::CONSENSUS);
         }
@@ -2565,6 +2552,90 @@ BOOST_AUTO_TEST_CASE(btck_chainstate_manager_reset_block_index_tests)
     BOOST_CHECK_EQUAL(reuse->GetBlockIndexSize(), 1);
 }
 
+// ValidateBlock caches script success under fJustCheck keyed only by
+// wtxid+flags. Caller CoinsDb can change the spent scriptPubKey under the
+// same spend tx; a second ValidateBlock must not inherit the first hit.
+// Repro shape: funded OP_TRUE spend (bitcoinfuzz crash-6a47d127), then same
+// block with OP_RESERVED coin.
+BOOST_AUTO_TEST_CASE(validate_block_coinsdb_script_cache_isolation)
+{
+    // clang-format off
+    const std::string block_hex{
+        "0400000006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910ff97504f52a98b809c32363f640137c30575f9e37683d98ecf09cbdade8566adddbe5494dffff7f200000000002"
+        "01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff025100feffffff0100f2052a01000000015100000000"
+        "010000000126b58a6c64450b3f6ba249515c5378c7ba7228c8d1420d82c808339fd8583a660000000000ffffffff0150c30000000000000000000000"};
+    // clang-format on
+    unsigned char prev_txid_bytes[32];
+    {
+        const auto raw{hex_string_to_byte_vec(
+            "26b58a6c64450b3f6ba249515c5378c7ba7228c8d1420d82c808339fd8583a66")};
+        BOOST_REQUIRE_EQUAL(raw.size(), 32U);
+        std::memcpy(prev_txid_bytes, raw.data(), 32);
+    }
+
+    auto notifications{std::make_shared<TestKernelNotifications>()};
+    auto context{create_context(notifications, ChainType::REGTEST)};
+    auto test_directory{TestDirectory{"validate_block_script_cache"}};
+    auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+    auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+    constexpr std::chrono::seconds max_time{std::numeric_limits<uint32_t>::max()};
+    chainman->SetClockTime(max_time);
+
+    Block block{hex_string_to_byte_vec(block_hex)};
+    BOOST_REQUIRE(ObserveAcceptHeader(*chainman, block.GetHeader()).accept);
+    BlockTreeEntry entry{*chainman->GetBlockTreeEntry(block.GetHash())};
+
+    const Txid prev_txid{prev_txid_bytes};
+    const OutPoint outpoint{TxidView{prev_txid.get()}, /*index=*/0};
+    constexpr int64_t coin_value{100'000};
+
+    {
+        ScriptPubkey spk{hex_string_to_byte_vec("51")}; // OP_TRUE
+        TransactionOutput txout{spk, coin_value};
+        Coin coin{txout, /*confirmation_height=*/0, /*is_coinbase=*/false};
+        CoinsDb coins_db;
+        BOOST_REQUIRE(coins_db.Add(OutPointView{outpoint.get()}, coin));
+        BlockValidationState state;
+        BOOST_REQUIRE(chainman->ValidateBlock(block, entry, coins_db, state));
+        BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::VALID);
+    }
+
+    {
+        ScriptPubkey spk{hex_string_to_byte_vec("50")}; // OP_RESERVED
+        TransactionOutput txout{spk, coin_value};
+        Coin coin{txout, /*confirmation_height=*/0, /*is_coinbase=*/false};
+        CoinsDb coins_db;
+        BOOST_REQUIRE(coins_db.Add(OutPointView{outpoint.get()}, coin));
+        BlockValidationState state;
+        BOOST_CHECK(!chainman->ValidateBlock(block, entry, coins_db, state));
+        BOOST_CHECK_EQUAL(state.GetValidationMode(), ValidationMode::INVALID);
+        BOOST_CHECK_EQUAL(state.GetBlockValidationResult(), BlockValidationResult::CONSENSUS);
+        BOOST_CHECK(state.GetRejectReason().find("Opcode missing or not understood") != std::string::npos);
+    }
+}
+
+// CoinsDb is an unspent UTXO map. nValue == -1 is the spent marker; inserting
+// it made CoinsViewBlock::FetchCoinFromBase violate FetchCoin's !IsSpent()
+// assert (bitcoinfuzz validate_block crash-b4a935a6).
+BOOST_AUTO_TEST_CASE(coinsdb_rejects_spent_coin)
+{
+    ScriptPubkey spk{hex_string_to_byte_vec("51")};
+    TransactionOutput spent_out{spk, /*amount=*/-1};
+    Coin spent{spent_out, /*confirmation_height=*/0, /*is_coinbase=*/false};
+    unsigned char txid_bytes[32]{};
+    const Txid txid{txid_bytes};
+    const OutPoint outpoint{TxidView{txid.get()}, /*index=*/0};
+    CoinsDb coins_db;
+    BOOST_CHECK(!coins_db.Add(OutPointView{outpoint.get()}, spent));
+    BOOST_CHECK_EQUAL(coins_db.Count(), 0U);
+
+    TransactionOutput live_out{spk, /*amount=*/1};
+    Coin live{live_out, /*confirmation_height=*/0, /*is_coinbase=*/false};
+    BOOST_CHECK(coins_db.Add(OutPointView{outpoint.get()}, live));
+    BOOST_CHECK_EQUAL(coins_db.Count(), 1U);
+}
+
 BOOST_AUTO_TEST_CASE(kernel_door_vectors_accept_header_dump)
 {
     const char* out_dir_env = std::getenv("KERNEL_DOOR_VECTORS_DUMP");
@@ -2663,11 +2734,11 @@ namespace {
 DoorObs ObserveValidateBlock(ChainMan& chainman,
                              const Block& block,
                              const BlockTreeEntry& entry,
-                             CoinFetcher& fetcher,
+                             const CoinsDb& coins_db,
                              bool& return_ok)
 {
     BlockValidationState state;
-    return_ok = chainman.ValidateBlock(block, entry, fetcher, state);
+    return_ok = chainman.ValidateBlock(block, entry, coins_db, state);
     DoorObs obs;
     obs.mode = ModeName(state.GetValidationMode());
     obs.result = BlockResultName(state.GetBlockValidationResult());
@@ -2792,7 +2863,7 @@ BOOST_AUTO_TEST_CASE(kernel_door_vectors_validate_block_dump)
         chainman->SetClockTime(max_time);
         BOOST_REQUIRE(ObserveAcceptHeader(*chainman, block0.GetHeader()).accept);
         BlockTreeEntry entry{*chainman->GetBlockTreeEntry(block0.GetHash())};
-        BlockSpentCoinFetcher empty{};
+        CoinsDb empty{};
         bool return_ok{false};
         DoorObs obs{ObserveValidateBlock(*chainman, block0, entry, empty, return_ok)};
         AppendValidateCase(json, first, "regtest_b0_coinbase_ok",
@@ -2812,7 +2883,7 @@ BOOST_AUTO_TEST_CASE(kernel_door_vectors_validate_block_dump)
             BOOST_REQUIRE(ObserveAcceptHeader(*chainman, header).accept);
         }
         BlockTreeEntry entry{*chainman->GetBlockTreeEntry(spend_block.GetHash())};
-        BlockSpentCoinFetcher empty{};
+        CoinsDb empty{};
         bool return_ok{false};
         DoorObs obs{ObserveValidateBlock(*chainman, spend_block, entry, empty, return_ok)};
         AppendValidateCase(json, first, "regtest_spend_empty_coins",
