@@ -966,6 +966,29 @@ void LogContextError(const Context& context)
     BOOST_CHECK(!btck_chainstate_manager_options_create(context.get(), "", 0));
 }
 
+//! Tip logging is per-context (SetLogger), not a process-wide KernelLogger fan-out. Hang tests from
+//! #36768 used ChainParams{challenge} LogInfo, which has a null logger here and never reaches the
+//! callback (concurrency then waits forever). Drive entries with LogContextError on a bound context.
+//!
+//! Caller keeps `logger` alive for the Context lifetime: declare Logger before any Context that
+//! uses it so ~Context runs AddUse(-1) before ~LogConnection (which asserts m_uses == 0). No
+//! ChainMan here. A failed ChainMan leaves g_validation_mutex_owner set and poisons later
+//! chainman tests.
+template <Log T>
+Context ContextWithLogger(Logger<T>& logger)
+{
+    ContextOptions options{};
+    options.SetLogger(logger);
+    return Context{options};
+}
+
+//! One-shot: bind, log EMPTY_DIR_ERROR, drop context.
+template <Log T>
+void LogWith(Logger<T>& logger)
+{
+    LogContextError(ContextWithLogger(logger));
+}
+
 //! This test is focused on the public kernel logging interface, to the extent it is testable.
 BOOST_AUTO_TEST_CASE(logging_connection_tests)
 {
@@ -978,12 +1001,8 @@ BOOST_AUTO_TEST_CASE(logging_connection_tests)
         Logger logger_1{std::make_unique<CountingLog>(messages_1, destroyed)};
         Logger logger_2{std::make_unique<CountingLog>(messages_2, destroyed)};
         Logger logger_unused{std::make_unique<CountingLog>(messages_unused, destroyed)};
-        ContextOptions options_1{};
-        options_1.SetLogger(logger_1);
-        ContextOptions options_2{};
-        options_2.SetLogger(logger_2);
-        Context context_1{options_1};
-        Context context_2{options_2};
+        Context context_1{ContextWithLogger(logger_1)};
+        Context context_2{ContextWithLogger(logger_2)};
         Context context_no_logger{};
 
         // Each context's entries reach only its own connection.
@@ -1042,28 +1061,15 @@ public:
 //! do this, see https://github.com/bitcoin/bitcoin/pull/34775#issuecomment-6278257737.
 BOOST_AUTO_TEST_CASE(logging_callback_reentry_tests)
 {
-    auto test_directory{TestDirectory{"logging_reentry_test_bitcoin_kernel"}};
-    std::optional<Context> context{std::in_place};
-    std::optional<BlockManager> blockman;
-    std::optional<ChainMan> chainman;
-    {
-        BlockManagerOptions blockman_opts{*context, PathToString(test_directory.m_directory), PathToString(test_directory.m_directory / "blocks")};
-        ChainstateManagerOptions chainman_opts{*context, PathToString(test_directory.m_directory)};
-        blockman.emplace(blockman_opts);
-        chainman.emplace(*context, chainman_opts, *blockman);
-    }
     std::atomic<int> entries{0};
+    std::optional<Context> context;
     Logger logger{std::make_unique<ActionLog>([&] {
-        // Creating signet chain parameters with a challenge logs an INFO entry.
-        ChainParams params{hex_string_to_byte_vec("51")};
-        chainman.reset();
-        blockman.reset();
-        context.reset();
+        // Nested log on the same connection, then destroy the context from inside the callback.
+        LogContextError(*context);        context.reset();
     }, entries)};
-    ChainParams params{hex_string_to_byte_vec("51")};
-    BOOST_CHECK(!chainman && !blockman && !context);
-    // The entry logged from inside the callback was delivered to it too.
-    BOOST_CHECK_GE(entries, 2);
+    context.emplace(ContextWithLogger(logger));
+    LogContextError(*context);
+    BOOST_CHECK(!context);    BOOST_CHECK_GE(entries, 2);
 }
 
 //! A callback can destroy a different connection from inside itself.
@@ -1075,7 +1081,7 @@ BOOST_AUTO_TEST_CASE(logging_callback_destroy_other_tests)
     std::atomic<int> entries{0};
     Logger logger{std::make_unique<ActionLog>([&] { other.reset(); }, entries)};
     other.emplace(std::make_unique<CountingLog>(messages, destroyed));
-    ChainParams params{hex_string_to_byte_vec("51")};
+    LogWith(logger);
     BOOST_CHECK_EQUAL(entries, 1);
     BOOST_CHECK_EQUAL(destroyed, 1);
 }
@@ -1109,15 +1115,18 @@ BOOST_AUTO_TEST_CASE(logging_callback_concurrency_tests)
     std::atomic<bool> released{false};
     std::atomic<bool> destroyed{false};
     std::optional<Logger<BlockingLog>> logger;
+    std::optional<Context> context;
     logger.emplace(std::make_unique<BlockingLog>(entered, released, destroyed));
+    context.emplace(ContextWithLogger(*logger));
 
-    const auto log_info{[] { ChainParams params{hex_string_to_byte_vec("51")}; }};
-    std::thread log_1{log_info};
-    std::thread log_2{log_info};
+    std::thread log_1{[&] { LogContextError(*context); }};
+    std::thread log_2{[&] { LogContextError(*context); }};
     for (int n; (n = entered) < 2;) {
         entered.wait(n);
     }
 
+    // Drop the context before the connection (m_uses). In-flight callbacks keep user_data alive.
+    context.reset();
     std::thread destroyer{[&] { logger.reset(); }};
     std::this_thread::sleep_for(std::chrono::milliseconds{100});
     BOOST_CHECK(!destroyed);
