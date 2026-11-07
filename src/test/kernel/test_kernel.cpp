@@ -23,8 +23,11 @@
 #include <concepts>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -233,8 +236,27 @@ class TestValidationInterface : public ValidationInterface
 public:
     std::optional<std::vector<std::byte>> m_expected_valid_block = std::nullopt;
 
+    // Last BlockChecked snapshot for kernel-door-vectors process_new_block dump.
+    bool m_block_checked{false};
+    ValidationMode m_last_mode{ValidationMode::INTERNAL_ERROR};
+    BlockValidationResult m_last_result{BlockValidationResult::UNSET};
+    std::string m_last_reject_reason;
+
+    void ClearBlockChecked()
+    {
+        m_block_checked = false;
+        m_last_mode = ValidationMode::INTERNAL_ERROR;
+        m_last_result = BlockValidationResult::UNSET;
+        m_last_reject_reason.clear();
+    }
+
     void BlockChecked(Block block, BlockValidationStateView state) override
     {
+        m_block_checked = true;
+        m_last_mode = state.GetValidationMode();
+        m_last_result = state.GetBlockValidationResult();
+        m_last_reject_reason = state.GetRejectReason();
+
         if (m_expected_valid_block.has_value()) {
             auto ser_block{block.ToBytes()};
             check_equal(m_expected_valid_block.value(), ser_block);
@@ -2357,4 +2379,392 @@ BOOST_AUTO_TEST_CASE(btck_chainstate_manager_set_clock_time_tests)
 
     // Restore real-time behavior
     chainman->SetClockTime(std::nullopt);
+}
+
+namespace {
+
+std::string bytes_to_hex(std::span<const std::byte> bytes)
+{
+    std::ostringstream oss;
+    for (auto b : bytes) {
+        oss << std::hex << std::setw(2) << std::setfill('0')
+            << static_cast<unsigned int>(static_cast<uint8_t>(b));
+    }
+    return oss.str();
+}
+
+const char* ModeName(ValidationMode mode)
+{
+    switch (mode) {
+    case ValidationMode::VALID: return "VALID";
+    case ValidationMode::INVALID: return "INVALID";
+    case ValidationMode::INTERNAL_ERROR: return "INTERNAL_ERROR";
+    }
+    return "UNKNOWN";
+}
+
+const char* BlockResultName(BlockValidationResult result)
+{
+    switch (result) {
+    case BlockValidationResult::UNSET: return "UNSET";
+    case BlockValidationResult::CONSENSUS: return "CONSENSUS";
+    case BlockValidationResult::CACHED_INVALID: return "CACHED_INVALID";
+    case BlockValidationResult::INVALID_HEADER: return "INVALID_HEADER";
+    case BlockValidationResult::MUTATED: return "MUTATED";
+    case BlockValidationResult::MISSING_PREV: return "MISSING_PREV";
+    case BlockValidationResult::INVALID_PREV: return "INVALID_PREV";
+    case BlockValidationResult::TIME_FUTURE: return "TIME_FUTURE";
+    case BlockValidationResult::HEADER_LOW_WORK: return "HEADER_LOW_WORK";
+    }
+    return "UNKNOWN";
+}
+
+std::string JsonEscape(std::string_view s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '\\': out += "\\\\"; break;
+        case '"': out += "\\\""; break;
+        case '\n': out += "\\n"; break;
+        default: out += c; break;
+        }
+    }
+    return out;
+}
+
+struct DoorObs {
+    bool accept;
+    std::string mode;
+    std::string result;
+    std::string reject_reason;
+    int32_t tip_height;
+    std::string tip_hash_hex;
+};
+
+DoorObs ObserveAcceptHeader(ChainMan& chainman, const BlockHeader& header)
+{
+    BlockValidationState state{chainman.AcceptHeader(header)};
+    DoorObs obs;
+    obs.mode = ModeName(state.GetValidationMode());
+    obs.result = BlockResultName(state.GetBlockValidationResult());
+    obs.reject_reason = state.GetRejectReason();
+    obs.accept = state.GetValidationMode() == ValidationMode::VALID;
+    BlockTreeEntry best{chainman.GetBestEntry()};
+    obs.tip_height = best.GetHeight();
+    obs.tip_hash_hex = bytes_to_hex(best.GetHash().ToBytes());
+    return obs;
+}
+
+void AppendCase(std::ostringstream& out, bool& first,
+                std::string_view id, std::string_view comment,
+                std::optional<int64_t> clock_seconds,
+                const std::vector<std::string>& warmup_hex,
+                std::string_view header_hex, const DoorObs& obs)
+{
+    if (!first) out << ",\n";
+    first = false;
+    out << "    {\n";
+    out << "      \"id\": \"" << JsonEscape(id) << "\",\n";
+    out << "      \"comment\": \"" << JsonEscape(comment) << "\",\n";
+    out << "      \"context\": {\n";
+    if (clock_seconds) {
+        out << "        \"clock_seconds\": " << *clock_seconds << ",\n";
+    } else {
+        out << "        \"clock_seconds\": null,\n";
+    }
+    out << "        \"warmup_headers_hex\": [";
+    for (size_t i{0}; i < warmup_hex.size(); ++i) {
+        if (i) out << ", ";
+        out << "\"" << warmup_hex[i] << "\"";
+    }
+    out << "]\n";
+    out << "      },\n";
+    out << "      \"header_hex\": \"" << header_hex << "\",\n";
+    out << "      \"observation\": {\n";
+    out << "        \"accept\": " << (obs.accept ? "true" : "false") << ",\n";
+    out << "        \"mode\": \"" << obs.mode << "\",\n";
+    out << "        \"result\": \"" << obs.result << "\",\n";
+    out << "        \"reject_reason\": \"" << JsonEscape(obs.reject_reason) << "\",\n";
+    out << "        \"tip_height\": " << obs.tip_height << ",\n";
+    out << "        \"tip_hash_hex\": \"" << obs.tip_hash_hex << "\"\n";
+    out << "      }\n";
+    out << "    }";
+}
+
+bool DoorObsEqual(const DoorObs& a, const DoorObs& b)
+{
+    return a.accept == b.accept && a.mode == b.mode && a.result == b.result &&
+           a.reject_reason == b.reject_reason && a.tip_height == b.tip_height &&
+           a.tip_hash_hex == b.tip_hash_hex;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(kernel_door_vectors_accept_header_dump)
+{
+    const char* out_dir_env = std::getenv("KERNEL_DOOR_VECTORS_DUMP");
+    if (!out_dir_env || !*out_dir_env) {
+        BOOST_TEST_MESSAGE("KERNEL_DOOR_VECTORS_DUMP unset; skip dump write");
+        return;
+    }
+    const fs::path out_dir{out_dir_env};
+    fs::create_directories(out_dir);
+
+    auto notifications{std::make_shared<TestKernelNotifications>()};
+    auto context{create_context(notifications, ChainType::REGTEST)};
+
+    Block block0{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+    Block block1{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[1])};
+    BlockHeader h0{block0.GetHeader()};
+    BlockHeader h1{block1.GetHeader()};
+    const std::string h0_hex{bytes_to_hex(h0.ToBytes())};
+    const std::string h1_hex{bytes_to_hex(h1.ToBytes())};
+    const std::chrono::seconds block_time{h0.Timestamp()};
+    constexpr std::chrono::seconds max_time{std::numeric_limits<uint32_t>::max()};
+
+    std::ostringstream json;
+    json << "{\n";
+    json << "  \"schema_version\": 1,\n";
+    json << "  \"door\": \"accept_header\",\n";
+    json << "  \"network\": \"regtest\",\n";
+    json << "  \"cases\": [\n";
+    bool first{true};
+
+    {
+        auto test_directory{TestDirectory{"kdv_accept_ok"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        DoorObs obs{ObserveAcceptHeader(*chainman, h0)};
+        AppendCase(json, first, "regtest_h0_ok",
+                   "First regtest header with clock at uint32 max",
+                   max_time.count(), {}, h0_hex, obs);
+    }
+
+    {
+        auto test_directory{TestDirectory{"kdv_accept_future"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        const int64_t clock{(block_time - std::chrono::hours{3}).count()};
+        chainman->SetClockTime(std::chrono::seconds{clock});
+        DoorObs obs{ObserveAcceptHeader(*chainman, h0)};
+        AppendCase(json, first, "regtest_h0_time_future",
+                   "Same header appears >2h in the future",
+                   clock, {}, h0_hex, obs);
+    }
+
+    {
+        // h1 has valid PoW linking to h0; without warming h0 the prev is missing.
+        auto test_directory{TestDirectory{"kdv_accept_missing"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        DoorObs obs{ObserveAcceptHeader(*chainman, h1)};
+        AppendCase(json, first, "missing_prev",
+                   "h1 without prior h0: prev not in the header tree",
+                   max_time.count(), {}, h1_hex, obs);
+    }
+
+    {
+        auto test_directory{TestDirectory{"kdv_accept_h1"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        DoorObs warm{ObserveAcceptHeader(*chainman, h0)};
+        BOOST_CHECK(warm.accept);
+        DoorObs obs{ObserveAcceptHeader(*chainman, h1)};
+        AppendCase(json, first, "regtest_h0_then_h1_ok",
+                   "Warm up h0 then accept h1",
+                   max_time.count(), {h0_hex}, h1_hex, obs);
+    }
+
+    json << "\n  ]\n}\n";
+
+    const fs::path out_path{out_dir / "accept_header.json"};
+    {
+        std::ofstream ofs{PathToString(out_path)};
+        BOOST_REQUIRE(ofs);
+        ofs << json.str();
+    }
+    BOOST_TEST_MESSAGE("Wrote " << PathToString(out_path));
+}
+
+namespace {
+
+DoorObs ObserveValidateBlock(ChainMan& chainman,
+                             const Block& block,
+                             const BlockTreeEntry& entry,
+                             CoinFetcher& fetcher,
+                             bool& return_ok)
+{
+    BlockValidationState state;
+    return_ok = chainman.ValidateBlock(block, entry, fetcher, state);
+    DoorObs obs;
+    obs.mode = ModeName(state.GetValidationMode());
+    obs.result = BlockResultName(state.GetBlockValidationResult());
+    obs.reject_reason = state.GetRejectReason();
+    obs.accept = state.GetValidationMode() == ValidationMode::VALID;
+    // Dual-channel: int return must agree with mode.
+    BOOST_CHECK_EQUAL(return_ok, obs.accept);
+    BlockTreeEntry best{chainman.GetBestEntry()};
+    obs.tip_height = best.GetHeight();
+    obs.tip_hash_hex = bytes_to_hex(best.GetHash().ToBytes());
+    return obs;
+}
+
+void AppendValidateCase(std::ostringstream& out, bool& first,
+                        std::string_view id, std::string_view comment,
+                        int64_t clock_seconds,
+                        const std::vector<std::string>& warmup_hex,
+                        std::string_view block_hex,
+                        bool return_ok,
+                        const DoorObs& obs)
+{
+    if (!first) out << ",\n";
+    first = false;
+    out << "    {\n";
+    out << "      \"id\": \"" << JsonEscape(id) << "\",\n";
+    out << "      \"comment\": \"" << JsonEscape(comment) << "\",\n";
+    out << "      \"context\": {\n";
+    out << "        \"clock_seconds\": " << clock_seconds << ",\n";
+    out << "        \"warmup_headers_hex\": [";
+    for (size_t i{0}; i < warmup_hex.size(); ++i) {
+        if (i) out << ", ";
+        out << "\"" << warmup_hex[i] << "\"";
+    }
+    out << "],\n";
+    out << "        \"coins\": []\n";
+    out << "      },\n";
+    out << "      \"block_hex\": \"" << block_hex << "\",\n";
+    out << "      \"observation\": {\n";
+    out << "        \"return_ok\": " << (return_ok ? "true" : "false") << ",\n";
+    out << "        \"accept\": " << (obs.accept ? "true" : "false") << ",\n";
+    out << "        \"mode\": \"" << obs.mode << "\",\n";
+    out << "        \"result\": \"" << obs.result << "\",\n";
+    out << "        \"reject_reason\": \"" << JsonEscape(obs.reject_reason) << "\",\n";
+    out << "        \"tip_height\": " << obs.tip_height << ",\n";
+    out << "        \"tip_hash_hex\": \"" << obs.tip_hash_hex << "\"\n";
+    out << "      }\n";
+    out << "    }";
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(kernel_door_vectors_validate_block_dump)
+{
+    const char* out_dir_env = std::getenv("KERNEL_DOOR_VECTORS_DUMP");
+    if (!out_dir_env || !*out_dir_env) {
+        BOOST_TEST_MESSAGE("KERNEL_DOOR_VECTORS_DUMP unset; skip dump write");
+        return;
+    }
+    const fs::path out_dir{out_dir_env};
+    fs::create_directories(out_dir);
+
+    auto notifications{std::make_shared<TestKernelNotifications>()};
+    auto context{create_context(notifications, ChainType::REGTEST)};
+    constexpr std::chrono::seconds max_time{std::numeric_limits<uint32_t>::max()};
+
+    // Process the regtest corpus once so we can identify a spending block.
+    std::vector<std::string> all_header_hex;
+    all_header_hex.reserve(REGTEST_BLOCK_DATA.size());
+    Block block0{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+    Block spend_block{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+    bool found_spend{false};
+    {
+        auto build_dir{TestDirectory{"kdv_validate_build"}};
+        auto blockman{create_block_manager(build_dir, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+            build_dir, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        for (const auto& raw : REGTEST_BLOCK_DATA) {
+            Block block{hex_string_to_byte_vec(raw)};
+            all_header_hex.push_back(bytes_to_hex(block.GetHeader().ToBytes()));
+            bool new_block{false};
+            BOOST_REQUIRE(chainman->ProcessNewBlock(block, &new_block));
+            BOOST_REQUIRE(new_block);
+            if (!found_spend) {
+                for (const auto tx : block.Transactions()) {
+                    if (!tx.IsCoinbase()) {
+                        spend_block = block;
+                        found_spend = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    BOOST_REQUIRE(found_spend);
+
+    const std::string block0_hex{bytes_to_hex(block0.ToBytes())};
+    const std::string spend_hex{bytes_to_hex(spend_block.ToBytes())};
+    const std::string spend_header_hex{bytes_to_hex(spend_block.GetHeader().ToBytes())};
+
+    // Warmup headers for the spending block: every header up to and including it.
+    std::vector<std::string> spend_warmup;
+    for (const auto& h : all_header_hex) {
+        spend_warmup.push_back(h);
+        if (h == spend_header_hex) break;
+    }
+    BOOST_REQUIRE(!spend_warmup.empty());
+
+    std::ostringstream json;
+    json << "{\n";
+    json << "  \"schema_version\": 1,\n";
+    json << "  \"door\": \"validate_block\",\n";
+    json << "  \"network\": \"regtest\",\n";
+    json << "  \"cases\": [\n";
+    bool first{true};
+
+    {
+        auto test_directory{TestDirectory{"kdv_validate_coinbase"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        BOOST_REQUIRE(ObserveAcceptHeader(*chainman, block0.GetHeader()).accept);
+        BlockTreeEntry entry{*chainman->GetBlockTreeEntry(block0.GetHash())};
+        BlockSpentCoinFetcher empty{};
+        bool return_ok{false};
+        DoorObs obs{ObserveValidateBlock(*chainman, block0, entry, empty, return_ok)};
+        AppendValidateCase(json, first, "regtest_b0_coinbase_ok",
+                           "Coinbase-only block with empty coin fetcher",
+                           max_time.count(), {all_header_hex[0]}, block0_hex,
+                           return_ok, obs);
+    }
+
+    {
+        auto test_directory{TestDirectory{"kdv_validate_empty_coins"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        for (const auto& hhex : spend_warmup) {
+            BlockHeader header{hex_string_to_byte_vec(hhex)};
+            BOOST_REQUIRE(ObserveAcceptHeader(*chainman, header).accept);
+        }
+        BlockTreeEntry entry{*chainman->GetBlockTreeEntry(spend_block.GetHash())};
+        BlockSpentCoinFetcher empty{};
+        bool return_ok{false};
+        DoorObs obs{ObserveValidateBlock(*chainman, spend_block, entry, empty, return_ok)};
+        AppendValidateCase(json, first, "regtest_spend_empty_coins",
+                           "Spending block with empty coin fetcher must fail consensus",
+                           max_time.count(), spend_warmup, spend_hex,
+                           return_ok, obs);
+    }
+
+    json << "\n  ]\n}\n";
+
+    const fs::path out_path{out_dir / "validate_block.json"};
+    {
+        std::ofstream ofs{PathToString(out_path)};
+        BOOST_REQUIRE(ofs);
+        ofs << json.str();
+    }
+    BOOST_TEST_MESSAGE("Wrote " << PathToString(out_path));
 }

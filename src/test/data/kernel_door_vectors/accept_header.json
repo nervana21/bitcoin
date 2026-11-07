@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "door": "accept_header",
+  "network": "regtest",
+  "cases": [
+    {
+      "id": "regtest_h0_ok",
+      "comment": "First regtest header with clock at uint32 max",
+      "context": {
+        "clock_seconds": 4294967295,
+        "warmup_headers_hex": []
+      },
+      "header_hex": "0000002006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f35b99ed4e2e165de2ad77f1bba48049358c9bb740445f3c83ebdb3e83aa5bca8d6100e6affff7f2000000000",
+      "observation": {
+        "accept": true,
+        "mode": "VALID",
+        "result": "UNSET",
+        "reject_reason": "",
+        "tip_height": 1,
+        "tip_hash_hex": "59c5550bee5edf11b04842e21938c9dad844f26610c526e209bc7aa4b05a237f"
+      }
+    },
+    {
+      "id": "regtest_h0_time_future",
+      "comment": "Same header appears >2h in the future",
+      "context": {
+        "clock_seconds": 1779295910,
+        "warmup_headers_hex": []
+      },
+      "header_hex": "0000002006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f35b99ed4e2e165de2ad77f1bba48049358c9bb740445f3c83ebdb3e83aa5bca8d6100e6affff7f2000000000",
+      "observation": {
+        "accept": false,
+        "mode": "INVALID",
+        "result": "TIME_FUTURE",
+        "reject_reason": "time-too-new",
+        "tip_height": 0,
+        "tip_hash_hex": "06226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f"
+      }
+    },
+    {
+      "id": "missing_prev",
+      "comment": "h1 without prior h0: prev not in the header tree",
+      "context": {
+        "clock_seconds": 4294967295,
+        "warmup_headers_hex": []
+      },
+      "header_hex": "0000002059c5550bee5edf11b04842e21938c9dad844f26610c526e209bc7aa4b05a237f9cf876c62dbbe036af4ea4a7363cd4ca1c14c8572095cba3b76a87daa1303ed8d7100e6affff7f2000000000",
+      "observation": {
+        "accept": false,
+        "mode": "INVALID",
+        "result": "MISSING_PREV",
+        "reject_reason": "prev-blk-not-found",
+        "tip_height": 0,
+        "tip_hash_hex": "06226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f"
+      }
+    },
+    {
+      "id": "regtest_h0_then_h1_ok",
+      "comment": "Warm up h0 then accept h1",
+      "context": {
+        "clock_seconds": 4294967295,
+        "warmup_headers_hex": ["0000002006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f35b99ed4e2e165de2ad77f1bba48049358c9bb740445f3c83ebdb3e83aa5bca8d6100e6affff7f2000000000"]
+      },
+      "header_hex": "0000002059c5550bee5edf11b04842e21938c9dad844f26610c526e209bc7aa4b05a237f9cf876c62dbbe036af4ea4a7363cd4ca1c14c8572095cba3b76a87daa1303ed8d7100e6affff7f2000000000",
+      "observation": {
+        "accept": true,
+        "mode": "VALID",
+        "result": "UNSET",
+        "reject_reason": "",
+        "tip_height": 2,
+        "tip_hash_hex": "efa863f0283f4d1e45a162a3932aa144d3a9176f21d004f917f8b57d8ce4f64f"
+      }
+    }
+  ]
+}
