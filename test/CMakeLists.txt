@@ -102,3 +102,17 @@ function(create_test_directory_links)
 endfunction()
 
 create_test_directory_links()
+
+# Byte-copy export of tip-door recordings + MANIFEST.json.
+# See doc/kernel-door-vectors.md and contrib/devtools/export-kernel-door-vectors.py.
+if(TARGET Python3::Interpreter)
+  add_custom_target(kernel-door-vectors
+    COMMAND Python3::Interpreter
+            ${PROJECT_SOURCE_DIR}/contrib/devtools/export-kernel-door-vectors.py
+            --source-dir ${PROJECT_SOURCE_DIR}
+            --output-dir ${PROJECT_BINARY_DIR}/kernel-door-vectors
+    COMMENT "Export tip-door kernel-door-vectors"
+    VERBATIM
+  )
+endif()
+
