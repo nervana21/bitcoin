@@ -3073,3 +3073,207 @@ BOOST_AUTO_TEST_CASE(kernel_door_vectors_process_new_block_dump)
     }
     BOOST_TEST_MESSAGE("Wrote " << PathToString(out_path));
 }
+
+namespace {
+
+const char* TxResultName(TxValidationResult result)
+{
+    switch (result) {
+    case TxValidationResult::UNSET: return "UNSET";
+    case TxValidationResult::CONSENSUS: return "CONSENSUS";
+    case TxValidationResult::INPUTS_NOT_STANDARD: return "INPUTS_NOT_STANDARD";
+    case TxValidationResult::NOT_STANDARD: return "NOT_STANDARD";
+    case TxValidationResult::MISSING_INPUTS: return "MISSING_INPUTS";
+    case TxValidationResult::PREMATURE_SPEND: return "PREMATURE_SPEND";
+    case TxValidationResult::WITNESS_MUTATED: return "WITNESS_MUTATED";
+    case TxValidationResult::WITNESS_STRIPPED: return "WITNESS_STRIPPED";
+    case TxValidationResult::CONFLICT: return "CONFLICT";
+    case TxValidationResult::MEMPOOL_POLICY: return "MEMPOOL_POLICY";
+    case TxValidationResult::NO_MEMPOOL: return "NO_MEMPOOL";
+    case TxValidationResult::RECONSIDERABLE: return "RECONSIDERABLE";
+    case TxValidationResult::UNKNOWN: return "UNKNOWN";
+    }
+    return "UNKNOWN";
+}
+
+struct CheckTxObs {
+    bool return_ok;
+    bool accept;
+    std::string mode;
+    std::string result;
+    std::string reject_reason;
+    int32_t tip_height;
+    std::string tip_hash_hex;
+};
+
+CheckTxObs ObserveCheckTxAtTip(ChainMan& chainman, const Transaction& tx)
+{
+    TxValidationState state;
+    const bool return_ok{chainman.CheckTxAtTip(tx, state)};
+    CheckTxObs obs;
+    obs.return_ok = return_ok;
+    obs.mode = ModeName(state.GetValidationMode());
+    obs.result = TxResultName(state.GetTxValidationResult());
+    obs.reject_reason = state.GetRejectReason();
+    obs.accept = state.GetValidationMode() == ValidationMode::VALID;
+    BOOST_CHECK_EQUAL(return_ok, obs.accept);
+    obs.tip_height = chainman.GetTipHeight();
+    const auto tip_hash{chainman.GetTipBlockHash()};
+    BOOST_REQUIRE(tip_hash);
+    obs.tip_hash_hex = bytes_to_hex(tip_hash->ToBytes());
+    return obs;
+}
+
+void AppendCheckTxCase(std::ostringstream& out, bool& first,
+                       std::string_view id, std::string_view comment,
+                       int64_t clock_seconds,
+                       const std::vector<std::string>& warmup_blocks_hex,
+                       std::string_view tx_hex,
+                       const CheckTxObs& obs)
+{
+    if (!first) out << ",\n";
+    first = false;
+    out << "    {\n";
+    out << "      \"id\": \"" << JsonEscape(id) << "\",\n";
+    out << "      \"comment\": \"" << JsonEscape(comment) << "\",\n";
+    out << "      \"context\": {\n";
+    out << "        \"clock_seconds\": " << clock_seconds << ",\n";
+    out << "        \"warmup_blocks_hex\": [";
+    for (size_t i{0}; i < warmup_blocks_hex.size(); ++i) {
+        if (i) out << ", ";
+        out << "\"" << warmup_blocks_hex[i] << "\"";
+    }
+    out << "]\n";
+    out << "      },\n";
+    out << "      \"tx_hex\": \"" << tx_hex << "\",\n";
+    out << "      \"observation\": {\n";
+    out << "        \"return_ok\": " << (obs.return_ok ? "true" : "false") << ",\n";
+    out << "        \"accept\": " << (obs.accept ? "true" : "false") << ",\n";
+    out << "        \"mode\": \"" << obs.mode << "\",\n";
+    out << "        \"result\": \"" << obs.result << "\",\n";
+    out << "        \"reject_reason\": \"" << JsonEscape(obs.reject_reason) << "\",\n";
+    out << "        \"tip_height\": " << obs.tip_height << ",\n";
+    out << "        \"tip_hash_hex\": \"" << obs.tip_hash_hex << "\"\n";
+    out << "      }\n";
+    out << "    }";
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(kernel_door_vectors_check_tx_at_tip_dump)
+{
+    const char* out_dir_env = std::getenv("KERNEL_DOOR_VECTORS_DUMP");
+    if (!out_dir_env || !*out_dir_env) {
+        BOOST_TEST_MESSAGE("KERNEL_DOOR_VECTORS_DUMP unset; skip dump write");
+        return;
+    }
+    const fs::path out_dir{out_dir_env};
+    fs::create_directories(out_dir);
+
+    constexpr std::chrono::seconds max_time{std::numeric_limits<uint32_t>::max()};
+    Block block0{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+    Transaction coinbase{block0.GetTransaction(0)};
+    BOOST_REQUIRE(coinbase.IsCoinbase());
+    const std::string coinbase_hex{bytes_to_hex(coinbase.ToBytes())};
+
+    // Final (locktime 0, sequence max) non-coinbase spending a missing outpoint.
+    // Corpus spend txs often fail CheckFinalTxAtTip first at height 0.
+    Transaction missing_tx{hex_string_to_byte_vec(
+        "02000000010000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000ffffffff0100e1f505000000000000000000")};
+    BOOST_REQUIRE(!missing_tx.IsCoinbase());
+    const std::string missing_hex{bytes_to_hex(missing_tx.ToBytes())};
+
+    std::ostringstream json;
+    json << "{\n";
+    json << "  \"schema_version\": 1,\n";
+    json << "  \"door\": \"check_tx_at_tip\",\n";
+    json << "  \"network\": \"regtest\",\n";
+    json << "  \"cases\": [\n";
+    bool first{true};
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto context{create_context(notifications, ChainType::REGTEST)};
+        auto test_directory{TestDirectory{"kdv_check_tx_coinbase"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        CheckTxObs obs{ObserveCheckTxAtTip(*chainman, coinbase)};
+        AppendCheckTxCase(json, first, "coinbase_rejected",
+                          "Coinbase is never valid for check_tx_at_tip",
+                          max_time.count(), {}, coinbase_hex, obs);
+    }
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto context{create_context(notifications, ChainType::REGTEST)};
+        auto test_directory{TestDirectory{"kdv_check_tx_missing"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        CheckTxObs obs{ObserveCheckTxAtTip(*chainman, missing_tx)};
+        AppendCheckTxCase(json, first, "missing_inputs",
+                          "Final non-coinbase at genesis tip: inputs not in UTXO",
+                          max_time.count(), {}, missing_hex, obs);
+    }
+
+    // Funded VALID: connect corpus until the first spending block, then check that
+    // spend tx at the prior tip (inputs mature / present, block not yet connected).
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_check_tx_funded"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+
+        std::vector<std::string> warmup_hex;
+        Block spend_block{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+        Transaction spend_tx{block0.GetTransaction(0)};
+        bool found_spend{false};
+        for (const auto& raw : REGTEST_BLOCK_DATA) {
+            Block block{hex_string_to_byte_vec(raw)};
+            if (!found_spend) {
+                for (const auto tx : block.Transactions()) {
+                    if (!tx.IsCoinbase()) {
+                        spend_block = block;
+                        spend_tx = Transaction{tx};
+                        found_spend = true;
+                        break;
+                    }
+                }
+                if (found_spend) {
+                    break;
+                }
+            }
+            bool new_block{false};
+            BOOST_REQUIRE(chainman->ProcessNewBlock(block, &new_block));
+            BOOST_REQUIRE(new_block);
+            warmup_hex.push_back(bytes_to_hex(block.ToBytes()));
+        }
+        BOOST_REQUIRE(found_spend);
+        BOOST_REQUIRE(!spend_tx.IsCoinbase());
+
+        CheckTxObs obs{ObserveCheckTxAtTip(*chainman, spend_tx)};
+        AppendCheckTxCase(json, first, "funded_spend_valid",
+                          "Non-coinbase corpus spend at tip after prior blocks connected",
+                          max_time.count(), warmup_hex,
+                          bytes_to_hex(spend_tx.ToBytes()), obs);
+        BOOST_REQUIRE(obs.accept);
+    }
+
+    json << "\n  ]\n}\n";
+
+    const fs::path out_path{out_dir / "check_tx_at_tip.json"};
+    {
+        std::ofstream ofs{PathToString(out_path)};
+        BOOST_REQUIRE(ofs);
+        ofs << json.str();
+    }
+    BOOST_TEST_MESSAGE("Wrote " << PathToString(out_path));
+}
