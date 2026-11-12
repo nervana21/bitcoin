@@ -11,7 +11,8 @@ consensus corpora).
 
 - `MANIFEST.json` — `schema_version`, `core_commit`, `core_describe`, per-file
   `sha256`
-- `accept_header.json` — v0 door cases (see
+- `accept_header.json`, `validate_block.json`, `process_new_block.json`,
+  `check_tx_at_tip.json` — door cases (see
   [`design/kernel-door-vectors-inventory.md`](./design/kernel-door-vectors-inventory.md))
 
 ## Consume (smoke)

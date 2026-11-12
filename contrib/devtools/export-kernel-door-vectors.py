@@ -37,6 +37,18 @@ SURFACES: list[dict[str, str]] = [
         "domain": "consensus",
         "provenance": "btck-validate-block-dump",
     },
+    {
+        "name": "process_new_block.json",
+        "source": "src/test/data/kernel_door_vectors/process_new_block.json",
+        "domain": "consensus",
+        "provenance": "btck-process-new-block-dump",
+    },
+    {
+        "name": "check_tx_at_tip.json",
+        "source": "src/test/data/kernel_door_vectors/check_tx_at_tip.json",
+        "domain": "consensus",
+        "provenance": "btck-check-tx-at-tip-dump",
+    },
 ]
 
 README_TEXT = """# kernel-door-vectors
@@ -51,6 +63,8 @@ full observations (not accept-bit alone).
   `sha256`
 - `accept_header.json` — `btck_accept_header` cases
 - `validate_block.json` — `btck_chainstate_manager_validate_block` cases
+- `process_new_block.json` — `btck_process_new_block` cases
+- `check_tx_at_tip.json` — `btck_check_tx_at_tip` cases
 
 See `doc/kernel-door-vectors.md` and
 `doc/design/kernel-door-vectors-inventory.md`.

@@ -2,7 +2,7 @@
 
 **Updated:** 2026-11-07
 **Branch:** Ideal tip with `btck_accept_header` (local example: `36766-ki`).
-**Status:** Dump/export for `accept_header` + `validate_block` v0.
+**Status:** Dump/export for all four tip doors v0 (`accept_header`, `validate_block`, `process_new_block`, `check_tx_at_tip`).
 
 Owner docs:
 
@@ -44,7 +44,9 @@ cmake --build build -j"$(sysctl -n hw.ncpu)" --target test_kernel
 KERNEL_DOOR_VECTORS_DUMP="$PWD/src/test/data/kernel_door_vectors" \
   ./build/bin/test_kernel \
     --run_test=kernel_door_vectors_accept_header_dump \
-    --run_test=kernel_door_vectors_validate_block_dump
+    --run_test=kernel_door_vectors_validate_block_dump \
+    --run_test=kernel_door_vectors_process_new_block_dump \
+    --run_test=kernel_door_vectors_check_tx_at_tip_dump
 ```
 
 Then re-export and retarget consumers.
@@ -53,4 +55,7 @@ Then re-export and retarget consumers.
 
 - Folding into `all-core-vectors`
 - Cap’n Proto graders
-- `process_new_block` / `check_tx_at_tip` before `validate_block` consumer evidence exists
+
+## Denser VALID `check_tx_at_tip`
+
+Unblocked: dump case `funded_spend_valid` warms corpus blocks until the first spending block, then observes `CheckTxAtTip` on that spend at the prior tip. Sus script-complete ConnectBlock / tip UTXO (C-029/C-030) is the consumer depth.
