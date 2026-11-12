@@ -111,9 +111,100 @@ No soft allowlist. Consumers must match every field on covered rows.
 1. `regtest_b0_coinbase_ok` — first regtest block, empty coins → VALID / UNSET / `return_ok` true.
 2. `regtest_spend_empty_coins` — first spending block in corpus, empty coins → INVALID / CONSENSUS / `return_ok` false.
 
-## Later doors (stubs)
+## Door: `process_new_block` (v0)
 
-| Door | Tip C | Status |
-|------|-------|--------|
-| `process_new_block` | `btck_process_new_block` | inventory later |
-| `check_tx_at_tip` | `btck_check_tx_at_tip` | inventory later |
+| Item | Value |
+|------|-------|
+| Tip C | `btck_process_new_block` |
+| Input | full block bytes (`block_hex`) |
+| Network | `regtest` |
+| Context | `clock_seconds`; `warmup_blocks_hex` (prior `ProcessNewBlock` calls before the case) |
+| Mutates | Block tree, UTXO, active tip on success |
+| Validity channel | `block_checked` callback when it fires (`mode` / `result` / `reject_reason`). C `return_ok` is **not** a pure validity bit (duplicates return ok). Duplicate / already-HAVE_DATA path may skip `BlockChecked`; then `accept`/`mode`/`result`/`reject_reason` are JSON `null`. |
+| Extra | `new_block` out-param; `block_checked` bool |
+| Tip fields | Active chain tip after the call (`GetTipHeight` / `GetTipBlockHash`) |
+
+### `process_new_block.json` shape
+
+```json
+{
+  "schema_version": 1,
+  "door": "process_new_block",
+  "network": "regtest",
+  "cases": [
+    {
+      "id": "stable_id",
+      "comment": "human note",
+      "context": {
+        "clock_seconds": 4294967295,
+        "warmup_blocks_hex": []
+      },
+      "block_hex": "…",
+      "observation": {
+        "return_ok": true,
+        "new_block": true,
+        "block_checked": true,
+        "accept": true,
+        "mode": "VALID",
+        "result": "UNSET",
+        "reject_reason": "",
+        "tip_height": 1,
+        "tip_hash_hex": "…"
+      }
+    }
+  ]
+}
+```
+
+### v0 seed cases
+
+1. `regtest_b0_ok` — first regtest block → `return_ok` true, `new_block` true, `block_checked` true, VALID, tip height 1.
+2. `regtest_b0_duplicate` — warmup b0, process b0 again → `return_ok` true, `new_block` false, `block_checked` false (null validity fields), tip unchanged.
+3. `missing_prev` — second regtest block without b0 → `block_checked` true, INVALID (dump-observed result), tip stays genesis.
+
+## Door: `check_tx_at_tip` (v0)
+
+| Item | Value |
+|------|-------|
+| Tip C | `btck_check_tx_at_tip` |
+| Input | full tx bytes (`tx_hex`, witness serialization) |
+| Network | `regtest` |
+| Context | `clock_seconds`; `warmup_blocks_hex` (prior `ProcessNewBlock` before the case) |
+| Mutates | None (no UTXO write). Tip fields reflect active tip after warmup. |
+| Dual-channel | `return_ok` (C int == 1) must equal `accept` (`mode == VALID`) |
+| Result enum | `btck_TxValidationResult` names |
+
+### `check_tx_at_tip.json` shape
+
+```json
+{
+  "schema_version": 1,
+  "door": "check_tx_at_tip",
+  "network": "regtest",
+  "cases": [
+    {
+      "id": "stable_id",
+      "comment": "human note",
+      "context": {
+        "clock_seconds": 4294967295,
+        "warmup_blocks_hex": []
+      },
+      "tx_hex": "…",
+      "observation": {
+        "return_ok": false,
+        "accept": false,
+        "mode": "INVALID",
+        "result": "CONSENSUS",
+        "reject_reason": "coinbase",
+        "tip_height": 0,
+        "tip_hash_hex": "…"
+      }
+    }
+  ]
+}
+```
+
+### v0 seed cases
+
+1. `coinbase_rejected` — coinbase from first regtest block at genesis tip → INVALID / CONSENSUS / `coinbase`.
+2. `missing_inputs` — synthetic final non-coinbase (locktime 0, max sequence) spending a missing outpoint at genesis tip → INVALID / MISSING_INPUTS / `bad-txns-inputs-missingorspent`.
