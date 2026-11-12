@@ -2768,3 +2768,308 @@ BOOST_AUTO_TEST_CASE(kernel_door_vectors_validate_block_dump)
     }
     BOOST_TEST_MESSAGE("Wrote " << PathToString(out_path));
 }
+
+namespace {
+
+struct ProcessNewBlockObs {
+    bool return_ok;
+    bool new_block;
+    bool block_checked;
+    // Validity fields only meaningful when block_checked (else null in JSON).
+    bool accept;
+    std::string mode;
+    std::string result;
+    std::string reject_reason;
+    int32_t tip_height;
+    std::string tip_hash_hex;
+};
+
+ProcessNewBlockObs ObserveProcessNewBlock(
+    ChainMan& chainman,
+    TestValidationInterface& vi,
+    const Block& block)
+{
+    vi.ClearBlockChecked();
+    bool new_block{false};
+    const bool return_ok{chainman.ProcessNewBlock(block, &new_block)};
+
+    ProcessNewBlockObs obs;
+    obs.return_ok = return_ok;
+    obs.new_block = new_block;
+    obs.block_checked = vi.m_block_checked;
+    if (vi.m_block_checked) {
+        obs.mode = ModeName(vi.m_last_mode);
+        obs.result = BlockResultName(vi.m_last_result);
+        obs.reject_reason = vi.m_last_reject_reason;
+        obs.accept = vi.m_last_mode == ValidationMode::VALID;
+    } else {
+        // Duplicate / already-HAVE_DATA path: AcceptBlock returns true without
+        // BlockChecked. Do not invent validity fields.
+        obs.accept = false;
+        obs.mode.clear();
+        obs.result.clear();
+        obs.reject_reason.clear();
+    }
+    obs.tip_height = chainman.GetTipHeight();
+    const auto tip_hash{chainman.GetTipBlockHash()};
+    BOOST_REQUIRE(tip_hash);
+    obs.tip_hash_hex = bytes_to_hex(tip_hash->ToBytes());
+    return obs;
+}
+
+void AppendProcessNewBlockCase(std::ostringstream& out, bool& first,
+                               std::string_view id, std::string_view comment,
+                               int64_t clock_seconds,
+                               const std::vector<std::string>& warmup_blocks_hex,
+                               std::string_view block_hex,
+                               const ProcessNewBlockObs& obs)
+{
+    if (!first) out << ",\n";
+    first = false;
+    out << "    {\n";
+    out << "      \"id\": \"" << JsonEscape(id) << "\",\n";
+    out << "      \"comment\": \"" << JsonEscape(comment) << "\",\n";
+    out << "      \"context\": {\n";
+    out << "        \"clock_seconds\": " << clock_seconds << ",\n";
+    out << "        \"warmup_blocks_hex\": [";
+    for (size_t i{0}; i < warmup_blocks_hex.size(); ++i) {
+        if (i) out << ", ";
+        out << "\"" << warmup_blocks_hex[i] << "\"";
+    }
+    out << "]\n";
+    out << "      },\n";
+    out << "      \"block_hex\": \"" << block_hex << "\",\n";
+    out << "      \"observation\": {\n";
+    out << "        \"return_ok\": " << (obs.return_ok ? "true" : "false") << ",\n";
+    out << "        \"new_block\": " << (obs.new_block ? "true" : "false") << ",\n";
+    out << "        \"block_checked\": " << (obs.block_checked ? "true" : "false") << ",\n";
+    if (obs.block_checked) {
+        out << "        \"accept\": " << (obs.accept ? "true" : "false") << ",\n";
+        out << "        \"mode\": \"" << obs.mode << "\",\n";
+        out << "        \"result\": \"" << obs.result << "\",\n";
+        out << "        \"reject_reason\": \"" << JsonEscape(obs.reject_reason) << "\",\n";
+    } else {
+        out << "        \"accept\": null,\n";
+        out << "        \"mode\": null,\n";
+        out << "        \"result\": null,\n";
+        out << "        \"reject_reason\": null,\n";
+    }
+    out << "        \"tip_height\": " << obs.tip_height << ",\n";
+    out << "        \"tip_hash_hex\": \"" << obs.tip_hash_hex << "\"\n";
+    out << "      }\n";
+    out << "    }";
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(kernel_door_vectors_process_new_block_dump)
+{
+    const char* out_dir_env = std::getenv("KERNEL_DOOR_VECTORS_DUMP");
+    if (!out_dir_env || !*out_dir_env) {
+        BOOST_TEST_MESSAGE("KERNEL_DOOR_VECTORS_DUMP unset; skip dump write");
+        return;
+    }
+    const fs::path out_dir{out_dir_env};
+    fs::create_directories(out_dir);
+
+    constexpr std::chrono::seconds max_time{std::numeric_limits<uint32_t>::max()};
+    Block block0{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+    Block block1{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[1])};
+    const std::string block0_hex{bytes_to_hex(block0.ToBytes())};
+    const std::string block1_hex{bytes_to_hex(block1.ToBytes())};
+
+    std::ostringstream json;
+    json << "{\n";
+    json << "  \"schema_version\": 1,\n";
+    json << "  \"door\": \"process_new_block\",\n";
+    json << "  \"network\": \"regtest\",\n";
+    json << "  \"cases\": [\n";
+    bool first{true};
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_ok"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, block0)};
+        AppendProcessNewBlockCase(json, first, "regtest_b0_ok",
+                                  "First regtest block connects; new_block true",
+                                  max_time.count(), {}, block0_hex, obs);
+    }
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_dup"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        ProcessNewBlockObs warm{ObserveProcessNewBlock(*chainman, *vi, block0)};
+        BOOST_CHECK(warm.return_ok);
+        BOOST_CHECK(warm.new_block);
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, block0)};
+        AppendProcessNewBlockCase(json, first, "regtest_b0_duplicate",
+                                  "Duplicate of connected block; return_ok true, new_block false",
+                                  max_time.count(), {block0_hex}, block0_hex, obs);
+    }
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_missing"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, block1)};
+        AppendProcessNewBlockCase(json, first, "missing_prev",
+                                  "Second regtest block without prior b0",
+                                  max_time.count(), {}, block1_hex, obs);
+    }
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_b1"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+        test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        ProcessNewBlockObs warm{ObserveProcessNewBlock(*chainman, *vi, block0)};
+        BOOST_CHECK(warm.return_ok);
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, block1)};
+        AppendProcessNewBlockCase(json, first, "regtest_b1_after_b0",
+                                  "Second regtest block connects after b0 warmup",
+                                  max_time.count(), {block0_hex}, block1_hex, obs);
+        BOOST_REQUIRE(obs.return_ok);
+        BOOST_REQUIRE(obs.new_block);
+    }
+
+    // Connect-like CheckBlock reject: mutated merkle on first block.
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_bad_merkle"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+            test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        auto bad_bytes = hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0]);
+        // CBlockHeader: version(4) + prev(32) + merkle(32); flip first merkle byte.
+        BOOST_REQUIRE(bad_bytes.size() > 36);
+        bad_bytes[36] ^= std::byte{0x01};
+        Block bad_merkle{bad_bytes};
+        const std::string bad_merkle_hex{bytes_to_hex(bad_merkle.ToBytes())};
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, bad_merkle)};
+        AppendProcessNewBlockCase(json, first, "regtest_b0_bad_merkle",
+                                  "First regtest block with mutated merkle root",
+                                  max_time.count(), {}, bad_merkle_hex, obs);
+        BOOST_CHECK(!obs.return_ok);
+        BOOST_CHECK(obs.block_checked);
+    }
+
+    // Deep tip at COINBASE_MATURITY depth using coinbase-only REGTEST_BLOCK_DATA.
+    // Index 101 is a multi-tx block (Ideal connects; sus currently rejects with
+    // bad-txns-inputs-missingorspent) — stop before it so door pins stay shared.
+    constexpr size_t deep_tip_index{99};
+    BOOST_REQUIRE(REGTEST_BLOCK_DATA.size() > deep_tip_index + 1);
+    std::vector<std::string> deep_warmups;
+    deep_warmups.reserve(deep_tip_index + 1);
+    for (size_t i{0}; i <= deep_tip_index; ++i) {
+        Block b{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[i])};
+        deep_warmups.push_back(bytes_to_hex(b.ToBytes()));
+    }
+    Block block_tip{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[deep_tip_index])};
+    Block block_next{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[deep_tip_index + 1])};
+    const std::string block_tip_hex{bytes_to_hex(block_tip.ToBytes())};
+    const std::string block_next_hex{bytes_to_hex(block_next.ToBytes())};
+
+    auto WarmDeepTip = [&](ChainMan& chainman, TestValidationInterface& vi) {
+        for (size_t i{0}; i <= deep_tip_index; ++i) {
+            Block b{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[i])};
+            ProcessNewBlockObs warm{ObserveProcessNewBlock(chainman, vi, b)};
+            BOOST_REQUIRE(warm.return_ok);
+            BOOST_REQUIRE(warm.new_block);
+        }
+    };
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_deep_ok"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+            test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        WarmDeepTip(*chainman, *vi);
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, block_next)};
+        AppendProcessNewBlockCase(json, first, "deep_tip_next_ok",
+                                  "Block after 100-block coinbase-only tip connects",
+                                  max_time.count(), deep_warmups, block_next_hex, obs);
+        BOOST_REQUIRE(obs.return_ok);
+        BOOST_REQUIRE(obs.new_block);
+        BOOST_REQUIRE(obs.tip_height == static_cast<int32_t>(deep_tip_index + 2));
+    }
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_deep_dup"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+            test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        WarmDeepTip(*chainman, *vi);
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, block_tip)};
+        AppendProcessNewBlockCase(json, first, "deep_tip_duplicate",
+                                  "Duplicate of deep tip; HAVE_DATA skip BlockChecked",
+                                  max_time.count(), deep_warmups, block_tip_hex, obs);
+        BOOST_CHECK(obs.return_ok);
+        BOOST_CHECK(!obs.new_block);
+        BOOST_CHECK(!obs.block_checked);
+    }
+
+    {
+        auto notifications{std::make_shared<TestKernelNotifications>()};
+        auto vi{std::make_shared<TestValidationInterface>()};
+        auto context{create_context(notifications, ChainType::REGTEST, vi)};
+        auto test_directory{TestDirectory{"kdv_pnb_deep_bad_merkle"}};
+        auto blockman{create_block_manager(test_directory, /*reindex=*/false, context)};
+        auto chainman{create_chainman(
+            test_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, blockman)};
+        chainman->SetClockTime(max_time);
+        WarmDeepTip(*chainman, *vi);
+        auto bad_bytes = hex_string_to_byte_vec(REGTEST_BLOCK_DATA[deep_tip_index + 1]);
+        BOOST_REQUIRE(bad_bytes.size() > 36);
+        bad_bytes[36] ^= std::byte{0x01};
+        Block bad_next{bad_bytes};
+        const std::string bad_next_hex{bytes_to_hex(bad_next.ToBytes())};
+        ProcessNewBlockObs obs{ObserveProcessNewBlock(*chainman, *vi, bad_next)};
+        AppendProcessNewBlockCase(json, first, "deep_tip_next_bad_merkle",
+                                  "Next block after deep tip with mutated merkle",
+                                  max_time.count(), deep_warmups, bad_next_hex, obs);
+        BOOST_CHECK(!obs.return_ok);
+        BOOST_CHECK(obs.block_checked);
+    }
+
+    json << "\n  ]\n}\n";
+
+    const fs::path out_path{out_dir / "process_new_block.json"};
+    {
+        std::ofstream ofs{PathToString(out_path)};
+        BOOST_REQUIRE(ofs);
+        ofs << json.str();
+    }
+    BOOST_TEST_MESSAGE("Wrote " << PathToString(out_path));
+}
