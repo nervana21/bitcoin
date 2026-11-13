@@ -2303,6 +2303,84 @@ bool kernel::ChainstateManager::ProcessNewBlockHeaders(std::span<const CBlockHea
     return true;
 }
 
+bool kernel::ChainstateManager::ResetBlockIndex()
+{
+    AssertLockNotHeld(cs_main);
+    LOCK(cs_main);
+
+    if (m_chainstates.size() != 1) {
+        return false;
+    }
+    if (ActiveHeight() != 0) {
+        return false;
+    }
+
+    CBlockIndex* genesis{ActiveChain().Tip()};
+    if (genesis == nullptr) {
+        return false;
+    }
+    const uint256 genesis_hash{genesis->GetBlockHash()};
+    if (genesis_hash != GetConsensus().hashGenesisBlock) {
+        return false;
+    }
+
+    {
+        LOCK(m_blockman.m_index_mutex);
+
+        for (const auto& [hash, block_index] : m_blockman.m_block_index) {
+            if (hash == genesis_hash) {
+                continue;
+            }
+            if (block_index.nStatus & BLOCK_HAVE_DATA) {
+                return false;
+            }
+        }
+
+        // Drop dirty pointers before erase. Erased CBlockIndex objects must never
+        // appear in a later WriteBatchSync.
+        m_blockman.m_dirty_blockindex.clear();
+        m_blockman.m_dirty_fileinfo.clear();
+        m_blockman.m_best_invalid = nullptr;
+        m_blockman.m_failed_blocks.clear();
+        m_blockman.m_blocks_unlinked.clear();
+        m_blocks_marked_for_storage.clear();
+
+        ActiveChainstate().ClearBlockIndexCandidates();
+
+        std::erase_if(m_blockman.m_block_index, [&](const auto& entry) { return entry.first != genesis_hash; });
+
+        auto genesis_it{m_blockman.m_block_index.find(genesis_hash)};
+        if (genesis_it == m_blockman.m_block_index.end()) {
+            return false;
+        }
+        genesis = &genesis_it->second;
+        m_blockman.m_best_header = genesis;
+
+        if (m_blockman.m_block_index.size() != 1) {
+            return false;
+        }
+    }
+
+    ActiveChain().SetTip(*genesis);
+    ActiveChainstate().TryAddBlockIndexCandidate(genesis);
+
+    m_last_notified_header = genesis;
+    m_cached_is_ibd.store(true, std::memory_order_relaxed);
+    ResetBlockSequenceCounters();
+    m_clock_now_seconds.store(std::chrono::seconds{0}, std::memory_order_relaxed);
+
+    if (ActiveChainstate().setBlockIndexCandidates.size() != 1) {
+        return false;
+    }
+    if (ActiveHeight() != 0) {
+        return false;
+    }
+
+    // CheckBlockIndex takes m_index_mutex. Call it only after the scrub scope.
+    CheckBlockIndex();
+    return true;
+}
+
 void kernel::ChainstateManager::ReportHeadersPresync(int64_t height, int64_t timestamp)
 {
     AssertLockNotHeld(GetMutex());

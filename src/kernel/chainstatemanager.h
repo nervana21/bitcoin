@@ -1024,6 +1024,26 @@ public:
     bool ProcessNewBlockHeaders(std::span<const CBlockHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex = nullptr) LOCKS_EXCLUDED(cs_main);
 
     /**
+     * Reset the in-memory block index to genesis-only for tip-door reuse.
+     *
+     * Intended for AcceptHeader / ProcessNewBlockHeaders isolation without
+     * destroying the ChainstateManager. Refuses if the active tip is not
+     * genesis, if more than one chainstate is present, or if any non-genesis
+     * index has block data (BLOCK_HAVE_DATA). Clears dirty index pointers
+     * before erase so deleted entries are never flushed.
+     *
+     * Does not wipe the on-disk block tree database. Callers that Flush()
+     * after accepting headers must wipe or replace the datadir before
+     * recreating a manager on the same paths.
+     *
+     * Also clears the manager clock override (restores NodeClock) and the
+     * IBD latch cache.
+     *
+     * @returns true on success, false if preconditions are not met
+     */
+    [[nodiscard]] bool ResetBlockIndex() LOCKS_EXCLUDED(cs_main);
+
+    /**
      * Whether this header is worth storing as a tip-candidate: not already
      * pruned-processed, at least as much work as the active tip, within
      * MIN_BLOCKS_TO_KEEP of tip height, and above MinimumChainWork.
