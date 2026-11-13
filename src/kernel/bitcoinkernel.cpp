@@ -2220,6 +2220,17 @@ btck_BlockValidationState* btck_accept_header(
     }
 }
 
+int btck_chainstate_manager_reset_block_index(btck_ChainstateManager* chainstate_manager)
+{
+    try {
+        auto& chainman = *btck_ChainstateManager::get(chainstate_manager).m_chainman;
+        return chainman.ResetBlockIndex() ? 0 : -1;
+    } catch (const std::exception& e) {
+        LogError(btck_ChainstateManager::get(chainstate_manager).m_context->m_log, "Failed to reset block index: %s", e.what());
+        return -1;
+    }
+}
+
 int btck_chainstate_manager_validate_block(
     btck_ChainstateManager* chainstate_manager,
     const btck_Block* _block,

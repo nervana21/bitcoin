@@ -1708,6 +1708,11 @@ public:
         return AcceptHeader(header);
     }
 
+    bool ResetBlockIndex()
+    {
+        return btck_chainstate_manager_reset_block_index(get()) == 0;
+    }
+
     bool CheckTxAtTip(const Transaction& tx, TxValidationState& state)
     {
         return btck_check_tx_at_tip(get(), tx.get(), state.get()) == 1;

@@ -2041,6 +2041,27 @@ BITCOINKERNEL_API btck_BlockValidationState* BITCOINKERNEL_WARN_UNUSED_RESULT bt
 #define btck_chainstate_manager_process_block_header btck_accept_header
 
 /**
+ * @brief Reset the in-memory block index to genesis-only.
+ *
+ * Tip-door helper for reusing one chainstate manager across many
+ * @ref btck_accept_header calls without destroying it. Refuses when the
+ * active tip is not genesis, when more than one chainstate is loaded, or
+ * when a non-genesis index has block body data.
+ *
+ * Does not wipe the on-disk block tree. After @ref btck_chainstate_manager_flush
+ * of accepted headers, wipe or replace the datadir before recreating a
+ * manager on the same paths.
+ *
+ * Also clears the clock override set by
+ * @ref btck_chainstate_manager_set_clock_time.
+ *
+ * @param[in] chainstate_manager Non-null.
+ * @return                       0 on success, non-zero if preconditions fail.
+ */
+BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_reset_block_index(
+    btck_ChainstateManager* chainstate_manager) BITCOINKERNEL_ARG_NONNULL(1);
+
+/**
  * @brief Validate the passed in block.
  *
  * This validates the block against the caller's supplied coins without
