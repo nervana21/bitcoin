@@ -26,6 +26,7 @@ No soft allowlist. Consumers must match every field on covered rows.
 | Network | `regtest` |
 | Context | optional `clock_seconds` (`btck_chainstate_manager_set_clock_time`); optional `warmup_headers_hex` accepted before the case |
 | Mutates | Header index / best-header tip; no UTXO write |
+| Reset | `btck_chainstate_manager_reset_block_index` restores genesis-only in-memory index for live reuse (refuse if active tip not genesis or non-genesis has block data; does not wipe on-disk block tree) |
 | Result enum | `btck_BlockValidationResult` names |
 
 ### `accept_header.json` shape
