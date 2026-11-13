@@ -12,6 +12,7 @@
 namespace node {
 using kernel::BLOCKFILE_CHUNK_SIZE;
 using kernel::UNDOFILE_CHUNK_SIZE;
+using kernel::PRUNE_TARGET_BUFFER;
 using kernel::MAX_BLOCKFILE_SIZE;
 using kernel::STORAGE_HEADER_BYTES;
 using kernel::UNDO_DATA_DISK_OVERHEAD;
