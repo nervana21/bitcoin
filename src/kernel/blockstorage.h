@@ -95,6 +95,12 @@ struct PruneLockInfo {
     int height_first{std::numeric_limits<int>::max()};
 };
 
+/** The number of blocks to keep below the deepest prune lock.
+ *  There is nothing special about this number. It is higher than what we
+ *  expect to see in regular mainnet reorgs, but not so high that it would
+ *  noticeably interfere with the pruning mechanism. */
+inline constexpr int PRUNE_LOCK_BUFFER{10};
+
 enum BlockfileType {
     // Values used as array indexes - do not change carelessly.
     NORMAL = 0,
@@ -806,6 +812,16 @@ public:
 
     //! Delete a prune lock identified by its name. Returns true if the lock existed.
     bool DeletePruneLock(const std::string& name) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Return the last height a prune pass may touch given the current prune
+    //! locks and a caller-supplied upper bound (typically the chain tip or
+    //! a manually-requested prune height). Internally subtracts PRUNE_LOCK_BUFFER.
+    int GetLastPrunableHeight(int last_prune) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Move any prune locks whose height_first is above `max_height_first`
+    //! back down to `max_height_first`. Used on reorg so disconnected
+    //! blocks keep a chance to be re-connected.
+    void MovePruneLocksBack(int max_height_first) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** Open a block file (blk?????.dat) */
     AutoFile OpenBlockFile(const FlatFilePos& pos, bool fReadOnly) const;

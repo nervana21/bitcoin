@@ -344,6 +344,40 @@ bool BlockManager::DeletePruneLock(const std::string& name)
     return m_prune_locks.erase(name) > 0;
 }
 
+int BlockManager::GetLastPrunableHeight(int last_prune) const
+{
+    AssertLockHeld(::cs_main);
+    std::optional<std::string> limiting_lock; // prune lock that actually was the limiting factor, only used for logging
+
+    for (const auto& prune_lock : m_prune_locks) {
+        if (prune_lock.second.height_first == std::numeric_limits<int>::max()) continue;
+        // Remove the buffer and one additional block here to get actual height that is outside of the buffer
+        const int lock_height{prune_lock.second.height_first - PRUNE_LOCK_BUFFER - 1};
+        last_prune = std::max(1, std::min(last_prune, lock_height));
+        if (last_prune == lock_height) {
+            limiting_lock = prune_lock.first;
+        }
+    }
+
+    if (limiting_lock) {
+        const util::log::Context log_prune{BCLog::PRUNE, m_log.logger};
+        LogDebug(log_prune, "%s limited pruning to height %d\n", limiting_lock.value(), last_prune);
+    }
+    return last_prune;
+}
+
+void BlockManager::MovePruneLocksBack(int max_height_first)
+{
+    AssertLockHeld(::cs_main);
+    const util::log::Context log_prune{BCLog::PRUNE, m_log.logger};
+    for (auto& prune_lock : m_prune_locks) {
+        if (prune_lock.second.height_first <= max_height_first) continue;
+
+        prune_lock.second.height_first = max_height_first;
+        LogDebug(log_prune, "%s prune lock moved back to %d\n", prune_lock.first, max_height_first);
+    }
+}
+
 CBlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
 {
     AssertLockHeld(cs_main);
