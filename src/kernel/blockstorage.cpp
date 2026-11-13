@@ -331,6 +331,30 @@ void BlockManager::MovePruneLocksBack(int max_height_first)
     }
 }
 
+std::optional<int> BlockManager::BeginManualPrune(int tip_height)
+{
+    AssertLockHeld(::cs_main);
+    if (!IsPruneMode() || !m_blockfiles_indexed) return std::nullopt;
+    return GetLastPrunableHeight(tip_height);
+}
+
+std::optional<int> BlockManager::BeginTargetPrune(int tip_height)
+{
+    AssertLockHeld(::cs_main);
+    if (!IsPruneMode() || !m_check_for_pruning || !m_blockfiles_indexed) return std::nullopt;
+    m_check_for_pruning = false;
+    return GetLastPrunableHeight(tip_height);
+}
+
+void BlockManager::SetHavePruned()
+{
+    AssertLockHeld(::cs_main);
+    if (!m_have_pruned) {
+        m_block_tree_db->WritePruned(true);
+        m_have_pruned = true;
+    }
+}
+
 CBlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
 {
     AssertLockHeld(cs_main);

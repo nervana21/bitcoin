@@ -820,6 +820,16 @@ public:
     //! a manually-requested prune height). Internally subtracts PRUNE_LOCK_BUFFER.
     int GetLastPrunableHeight(int last_prune) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+    //! Return the last height a manual prune may reach, or nullopt if pruning
+    //! is off or the block files are not indexed yet.
+    std::optional<int> BeginManualPrune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Like BeginManualPrune(), but only once a prune check was requested, which it clears.
+    std::optional<int> BeginTargetPrune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Record on disk that block files have been pruned. Idempotent.
+    void SetHavePruned() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     //! Move any prune locks whose height_first is above `max_height_first`
     //! back down to `max_height_first`. Used on reorg so disconnected
     //! blocks keep a chance to be re-connected.
