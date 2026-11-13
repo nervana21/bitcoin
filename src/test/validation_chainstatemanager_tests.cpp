@@ -472,7 +472,9 @@ struct SnapshotTestSetup : TestChain100Setup {
             // For robustness, ensure the old manager is destroyed before creating a
             // new one.
             m_node.chainman.reset();
-            m_node.chainman = std::make_unique<ChainstateManager>(m_logger, *Assert(m_node.shutdown_signal), chainman_opts, blockman_opts);
+            m_node.blockman.reset();
+            m_node.blockman = std::make_unique<BlockManager>(m_logger, *Assert(m_node.shutdown_signal), blockman_opts);
+            m_node.chainman = std::make_unique<ChainstateManager>(m_logger, *Assert(m_node.shutdown_signal), chainman_opts, *m_node.blockman);
             CreateBlockTemplateManager();
         }
         return *Assert(m_node.chainman);
@@ -1054,7 +1056,8 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_assumevalid_library_default, BasicTest
         .block_tree_dir = m_args.GetDataDirNet() / "blocks" / "index",
         .notifications = notifications,
     };
-    ChainstateManager chainman{m_logger, *Assert(m_node.shutdown_signal), options, blockman_opts};
+    BlockManager blockman{m_logger, *Assert(m_node.shutdown_signal), blockman_opts};
+    ChainstateManager chainman{m_logger, *Assert(m_node.shutdown_signal), options, blockman};
     BOOST_CHECK(chainman.AssumedValidBlock().IsNull());
 }
 

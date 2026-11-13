@@ -439,6 +439,7 @@ void Shutdown(NodeContext& node)
     node.block_template_manager.reset();
     node.mempool.reset();
     node.chainman.reset();
+    node.blockman.reset();
     node.validation_signals.reset();
     node.scheduler.reset();
     node.ecc_context.reset();
@@ -1418,7 +1419,8 @@ FlushResult<kernel::InterruptResult, ChainstateLoadError> InitAndLoadChainstate(
     node.notifications->setChainstateLoaded(false); // Drop state, such as a cached tip block
     node.block_template_manager.reset();
     node.mempool.reset();
-    node.chainman.reset(); // Drop state, such as an initialized m_block_tree_db
+    node.chainman.reset();
+    node.blockman.reset(); // Drop state, such as an initialized m_block_tree_db
 
     const CChainParams& chainparams = Params();
 
@@ -1457,7 +1459,7 @@ FlushResult<kernel::InterruptResult, ChainstateLoadError> InitAndLoadChainstate(
 
     // LevelDB block-tree content migration is node-only (links LevelDB). Must
     // run before BlockManager opens BlockTreeStore in the kernel.
-    Assert(!node.chainman); // Was reset above
+    Assert(!node.blockman && !node.chainman); // Were reset above
     try {
         MaybeMigrateLegacyBlockTree(
             LogInstance(),
@@ -1492,11 +1494,12 @@ FlushResult<kernel::InterruptResult, ChainstateLoadError> InitAndLoadChainstate(
         }
     };
 
-    // Creating the chainstate manager internally creates a BlockManager, opens
-    // the blocks tree db, and wipes existing block files in case of a reindex.
-    // The coinsdb is opened at a later point on LoadChainstate.
+    // Creating the BlockManager opens the blocks tree db, and wipes existing
+    // block files in case of a reindex. The coinsdb is opened later on
+    // LoadChainstate.
     try {
-        node.chainman = std::make_unique<ChainstateManager>(LogInstance(), *Assert(node.shutdown_signal), chainman_opts, blockman_opts);
+        node.blockman = std::make_unique<BlockManager>(LogInstance(), *Assert(node.shutdown_signal), blockman_opts);
+        node.chainman = std::make_unique<ChainstateManager>(LogInstance(), *Assert(node.shutdown_signal), chainman_opts, *node.blockman);
     } catch (kernel::BlockTreeStoreError& e) {
         LogError("%s", e.what());
         return {util::Error{_("Error opening block database")}, ChainstateLoadError::FAILURE};

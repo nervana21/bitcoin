@@ -47,6 +47,10 @@ namespace util {
 class SignalInterrupt;
 }
 
+namespace kernel {
+class BlockManager;
+} // namespace kernel
+
 namespace node {
 class BlockTemplateManager;
 class KernelNotifications;
@@ -97,6 +101,8 @@ struct NodeContext {
     std::unique_ptr<FeeRateEstimatorManager> fee_estimator_man;
     std::unique_ptr<PeerManager> peerman;
     std::unique_ptr<TorController> tor_controller;
+    //! Must outlive `chainman` (ChainstateManager holds a BlockManager&).
+    std::unique_ptr<kernel::BlockManager> blockman;
     std::unique_ptr<ChainstateManager> chainman;
     std::unique_ptr<BanMan> banman;
     ArgsManager* args{nullptr}; // Currently a raw pointer because the memory is not managed by this struct

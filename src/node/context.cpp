@@ -13,6 +13,7 @@
 #include <net_processing.h>
 #include <netgroup.h>
 #include <node/block_template_manager.h>
+#include <kernel/blockstorage.h>
 #include <node/kernel_mempool.h>
 #include <node/kernel_notifications.h>
 #include <node/warnings.h>

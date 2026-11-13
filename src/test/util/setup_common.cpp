@@ -312,7 +312,7 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
     m_node.mempool_interface = std::make_unique<KernelMempool>(*Assert(m_node.mempool));
 
     m_make_chainman = [this, &chainparams, opts] {
-        Assert(!m_node.chainman);
+        Assert(!m_node.blockman && !m_node.chainman);
         ChainstateManager::Options chainman_opts{
             .chainparams = chainparams,
             .datadir = m_args.GetDataDirNet(),
@@ -339,7 +339,8 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
             .notifications = chainman_opts.notifications,
         };
         Assert(ApplyArgsManOptions(*m_node.args, blockman_opts));
-        m_node.chainman = std::make_unique<ChainstateManager>(m_logger, *Assert(m_node.shutdown_signal), chainman_opts, blockman_opts);
+        m_node.blockman = std::make_unique<BlockManager>(m_logger, *Assert(m_node.shutdown_signal), blockman_opts);
+        m_node.chainman = std::make_unique<ChainstateManager>(m_logger, *Assert(m_node.shutdown_signal), chainman_opts, *m_node.blockman);
     };
     m_make_chainman();
     CreateBlockTemplateManager();
@@ -367,6 +368,7 @@ ChainTestingSetup::~ChainTestingSetup()
     m_node.mempool.reset();
     Assert(!m_node.fee_estimator_man); // Each test must create a local object, if they wish to use the fee_estimator_man
     m_node.chainman.reset();
+    m_node.blockman.reset();
     m_node.validation_signals.reset();
     m_node.scheduler.reset();
 }

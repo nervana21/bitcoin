@@ -4121,13 +4121,13 @@ static kernel::ChainstateManager::Options&& Flatten(kernel::ChainstateManager::O
     return std::move(opts);
 }
 
-kernel::ChainstateManager::ChainstateManager(util::log::Logger& logger, const util::SignalInterrupt& interrupt, Options options, kernel::BlockManager::Options blockman_options)
+kernel::ChainstateManager::ChainstateManager(util::log::Logger& logger, const util::SignalInterrupt& interrupt, Options options, kernel::BlockManager& blockman)
     : m_mutex{::cs_main},
       m_script_check_queue{/*batch_size=*/128, std::clamp(options.worker_threads_num, 0, MAX_SCRIPTCHECK_THREADS)},
       m_log{BCLog::VALIDATION, &logger},
       m_interrupt{interrupt},
       m_options{Flatten(std::move(options))},
-      m_blockman{logger, interrupt, std::move(blockman_options)},
+      m_blockman{blockman},
       m_all_consensus_script_flags{GetAllConsensusScriptFlags(m_options.chainparams.GetConsensus())},
       m_validation_cache{logger, m_options.script_execution_cache_bytes, m_options.signature_cache_bytes}
 {
