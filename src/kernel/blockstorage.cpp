@@ -355,6 +355,25 @@ void BlockManager::SetHavePruned()
     }
 }
 
+void BlockManager::SetBlockfilesIndexed()
+{
+    AssertLockHeld(::cs_main);
+    m_block_tree_db->WriteReindexing(false);
+    m_blockfiles_indexed = true;
+}
+
+void BlockManager::RequestPrune()
+{
+    AssertLockHeld(::cs_main);
+    m_check_for_pruning = true;
+}
+
+void BlockManager::MarkBlockIndexDirty(CBlockIndex& index)
+{
+    AssertLockHeld(::cs_main);
+    m_dirty_blockindex.insert(&index);
+}
+
 CBlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
 {
     AssertLockHeld(cs_main);
@@ -1404,8 +1423,7 @@ FlushResult<InterruptResult, AbortFailure> ImportBlocks(ChainstateManager& chain
                 return result;
             }
         }
-        WITH_LOCK(::cs_main, chainman.m_blockman.m_block_tree_db->WriteReindexing(false));
-        chainman.m_blockman.m_blockfiles_indexed = true;
+        WITH_LOCK(::cs_main, chainman.m_blockman.SetBlockfilesIndexed());
         LogInfo(log, "Reindexing finished");
         // To avoid ending up in a situation without genesis block, re-try initializing (no-op if reindexing worked):
         // Propagate flush messages to result, but do not treat flush failure as an ImportBlocks failure.

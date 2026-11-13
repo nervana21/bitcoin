@@ -832,6 +832,15 @@ public:
     //! Record on disk that block files have been pruned. Idempotent.
     void SetHavePruned() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+    //! Clear the reindex flag on disk and mark block files as indexed.
+    void SetBlockfilesIndexed() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Request a prune check on the next FlushStateToDisk NONE/IF_NEEDED path.
+    void RequestPrune() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Mark a block index entry dirty for the next WriteBlockIndexDB.
+    void MarkBlockIndexDirty(CBlockIndex& index) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     //! Move any prune locks whose height_first is above `max_height_first`
     //! back down to `max_height_first`. Used on reorg so disconnected
     //! blocks keep a chance to be re-connected.
