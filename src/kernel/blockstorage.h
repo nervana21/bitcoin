@@ -516,22 +516,6 @@ private:
     [[nodiscard]] kernel::FlushResult<> FlushChainstateBlockFile(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !m_blockfile_mutex);
     [[nodiscard]] util::Result<void, kernel::AbortFailure> FindUndoPos(BlockValidationState& state, int nFile, FlatFilePos& pos, uint64_t nAddSize) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, m_blockfile_mutex);
 
-    /** Mark the files whose blocks all lie within `limits` as pruned. */
-    void FindFilesToPruneManual(
-        std::set<int>& setFilesToPrune,
-        ManualPruneLimits limits) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
-
-    /**
-     * Prune block and undo files (blk???.dat and rev???.dat) so that the disk space used is less than `limits.target`.
-     * Block and undo files are deleted in lock-step (when blk00003.dat is deleted, so is rev00003.dat.)
-     * The block index is updated by unsetting HAVE_DATA and HAVE_UNDO for any blocks that were stored in the deleted files.
-     *
-     * @param[out]   setFilesToPrune   The set of file indices that can be unlinked will be returned
-     */
-    void FindFilesToPrune(
-        std::set<int>& setFilesToPrune,
-        TargetPruneLimits limits) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
-
     mutable Mutex m_blockfile_mutex;
     //! Since assumedvalid chainstates may be syncing a range of the chain that is very
     //! far away from the normal/background validation process, we should segment blockfiles
@@ -831,6 +815,22 @@ public:
 
     //! Record on disk that block files have been pruned. Idempotent.
     void SetHavePruned() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    /** Mark the files whose blocks all lie within `limits` as pruned. */
+    void FindFilesToPruneManual(
+        std::set<int>& setFilesToPrune,
+        ManualPruneLimits limits) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
+
+    /**
+     * Prune block and undo files (blk???.dat and rev???.dat) so that the disk space used is less than `limits.target`.
+     * Block and undo files are deleted in lock-step (when blk00003.dat is deleted, so is rev00003.dat.)
+     * The block index is updated by unsetting HAVE_DATA and HAVE_UNDO for any blocks that were stored in the deleted files.
+     *
+     * @param[out]   setFilesToPrune   The set of file indices that can be unlinked will be returned
+     */
+    void FindFilesToPrune(
+        std::set<int>& setFilesToPrune,
+        TargetPruneLimits limits) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
 
     //! Clear the reindex flag on disk and mark block files as indexed.
     void SetBlockfilesIndexed() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
