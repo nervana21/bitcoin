@@ -28,7 +28,6 @@ struct ChainstateLoadOptions {
     bool wipe_chainstate_db{false};
     //! Open the coins store for reading. Replay and cache flushes that write are refused.
     bool read_only{false};
-    bool prune{false};
     //! Setting require_full_verification to true will require all checks at
     //! check_level (below) to succeed for loading to succeed. Setting it to
     //! false will skip checks if cache is not big enough to run them, so may be
