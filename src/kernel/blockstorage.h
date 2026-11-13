@@ -678,6 +678,23 @@ public:
     std::unique_ptr<kernel::BlockTreeStore> m_block_tree_db GUARDED_BY(::cs_main);
 
     void WriteBlockIndexDB() EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !m_blockfile_mutex);
+
+    /**
+     * Flush the block and undo file for `tip_height`, write the block index,
+     * then delete `files_to_prune` and those left by earlier failed calls.
+     * Fails, without writing the index or deleting files, if space is low or
+     * the flush fails. Caller must have marked `files_to_prune` as pruned
+     * (see Chainstate::FlushStateToDisk and later BlockManager::SetHavePruned).
+     *
+     * Returns a tip-style FlushResult carrying a typed AbortFailure on the
+     * low-disk-space fatal, a plain Error on the flush failure, and an Info
+     * (FlushStatus::SUCCESS/FAILURE) propagated from the inner block/undo
+     * flush so the fatal/notification pathway in Chainstate stays intact.
+     */
+    [[nodiscard]] kernel::FlushResult<void, kernel::AbortFailure> WriteBlockStorage(
+        int tip_height,
+        const std::set<int>& files_to_prune) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !m_blockfile_mutex);
+
     [[nodiscard]] util::Result<kernel::InterruptResult, kernel::AbortFailure> LoadBlockIndexDB(const std::optional<uint256>& snapshot_blockhash)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !m_blockfile_mutex, !m_index_mutex);
 

@@ -957,53 +957,6 @@ CoinsCacheSizeState kernel::Chainstate::GetCoinsCacheSizeState(
     return CoinsCacheSizeState::OK;
 }
 
-FlushResult<void, AbortFailure> kernel::Chainstate::FlushBlockStorageForWrite(
-    BlockValidationState& state,
-    const std::set<int>& set_files_to_prune [[maybe_unused]],
-    bool flush_for_prune [[maybe_unused]])
-{
-    AssertLockHeld(::cs_main);
-    FlushResult<void, AbortFailure> result;
-
-    // Ensure we can write block index
-    if (!CheckDiskSpace(m_blockman.m_opts.blocks_dir)) {
-        RecordFatalAbort(state, result, kernel::DiskSpaceTooLow{});
-        return result;
-    }
-    {
-        LOG_TIME_MILLIS_WITH_CATEGORY("write block and undo data to disk", BCLog::BENCH);
-
-        // First make sure all block and undo data is flushed to disk.
-        // FlushChainstateBlockFile() already reported the specific error through flushError().
-        // Return before writing block-index metadata or coins so the last-flushed
-        // marker and on-disk coins tip stay at the previous successful flush.
-        if (!(m_blockman.FlushChainstateBlockFile(m_chain.Height()) >> result)) {
-            state.Error("Failed to flush block or undo file");
-            result.update(util::Error{Untranslated("Failed to flush block or undo file")});
-            return result;
-        }
-    }
-
-    // Take the pruned files with the dirty entries, which WriteBlockIndexDB() drops
-    // even if it fails, so files are only deleted after the write that marks them pruned.
-    // m_files_to_unlink is guarded by m_blockfile_mutex because WriteBlock / FindNextBlockPos
-    // erase from it without holding cs_main (AcceptBlock uses REVERSE_LOCK).
-    const auto files_to_unlink{WITH_LOCK(m_blockman.m_blockfile_mutex, return std::exchange(m_blockman.m_files_to_unlink, {}))};
-    // Then update all block file information (which may refer to block and undo files).
-    {
-        LOG_TIME_MILLIS_WITH_CATEGORY("write block index to disk", BCLog::BENCH);
-
-        m_blockman.WriteBlockIndexDB();
-    }
-    // Finally remove any pruned files
-    if (!files_to_unlink.empty()) {
-        LOG_TIME_MILLIS_WITH_CATEGORY("unlink pruned files", BCLog::BENCH);
-
-        m_blockman.UnlinkPrunedFiles(files_to_unlink);
-    }
-    return result;
-}
-
 FlushResult<bool, AbortFailure> kernel::Chainstate::FlushCoinsForWrite(
     BlockValidationState& state,
     bool empty_cache)
@@ -1087,7 +1040,8 @@ FlushResult<void, AbortFailure> kernel::Chainstate::FlushStateToDisk(
                     m_blockman.m_block_tree_db->WritePruned(true);
                     m_blockman.m_have_pruned = true;
                 }
-                WITH_LOCK(m_blockman.m_blockfile_mutex, m_blockman.m_files_to_unlink.insert(setFilesToPrune.begin(), setFilesToPrune.end()));
+                // Note: BlockManager::WriteBlockStorage() queues files_to_prune
+                // into m_files_to_unlink under m_blockfile_mutex itself.
             }
         }
         const auto nNow{NodeClock::_now_nondet()};
@@ -1107,7 +1061,12 @@ FlushResult<void, AbortFailure> kernel::Chainstate::FlushStateToDisk(
                      FlushStateModeNames[size_t(mode)], fFlushForPrune, fCacheLarge, fCacheCritical, fPeriodicWrite);
 
             {
-                auto block_storage{FlushBlockStorageForWrite(state, setFilesToPrune, fFlushForPrune)};
+                auto block_storage{m_blockman.WriteBlockStorage(m_chain.Height(), setFilesToPrune)};
+                if (!block_storage) {
+                    // Mirror the specific error onto state so submitblock/submitheader
+                    // surface it the same way FlushBlockStorageForWrite used to.
+                    state.Error(util::ErrorString(block_storage).original);
+                }
                 result.update(std::move(block_storage));
                 if (!result) {
                     return result;

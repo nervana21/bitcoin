@@ -18,6 +18,7 @@
 #include <kernel/messagestartchars.h>
 #include <kernel/notifications_interface.h>
 #include <kernel/types.h>
+#include <logging/timer.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -32,6 +33,7 @@
 #include <util/check.h>
 #include <util/expected.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/log.h>
 #include <util/obfuscation.h>
 #include <util/overflow.h>
@@ -54,6 +56,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 
 using kernel::AbortFailure;
@@ -780,6 +783,63 @@ uint64_t BlockManager::CalculateCurrentUsageImpl()
         retval += file.nSize + file.nUndoSize;
     }
     return retval;
+}
+
+FlushResult<void, AbortFailure> BlockManager::WriteBlockStorage(
+    int tip_height,
+    const std::set<int>& files_to_prune)
+{
+    AssertLockHeld(::cs_main);
+    FlushResult<void, AbortFailure> result;
+
+    // Caller must mark files as pruned (upstream has SetHavePruned() on
+    // BlockManager; tip still sets m_have_pruned in Chainstate::FlushStateToDisk
+    // before this call). A later commit may fold that into SetHavePruned().
+    Assume(files_to_prune.empty() || m_have_pruned);
+
+    // Queue the selected pruned files alongside any left over from an earlier
+    // failed WriteBlockStorage() call. m_files_to_unlink is guarded by
+    // m_blockfile_mutex because WriteBlock / FindNextBlockPos can erase from
+    // it without holding cs_main (AcceptBlock uses REVERSE_LOCK).
+    if (!files_to_prune.empty()) {
+        LOCK(m_blockfile_mutex);
+        m_files_to_unlink.insert(files_to_prune.begin(), files_to_prune.end());
+    }
+
+    // Ensure we can write block index
+    if (!CheckDiskSpace(m_opts.blocks_dir)) {
+        RecordFatalAbort(/*state=*/nullptr, result, kernel::DiskSpaceTooLow{});
+        return result;
+    }
+    {
+        LOG_TIME_MILLIS_WITH_CATEGORY("write block and undo data to disk", BCLog::BENCH);
+
+        // First make sure all block and undo data is flushed to disk.
+        // FlushChainstateBlockFile() already reported the specific error through flushError().
+        // Return before writing block-index metadata so the last-flushed marker and on-disk
+        // coins tip stay at the previous successful flush.
+        if (!(FlushChainstateBlockFile(tip_height) >> result)) {
+            result.update(util::Error{Untranslated("Failed to flush block or undo file")});
+            return result;
+        }
+    }
+
+    // Take the pruned files with the dirty entries, which WriteBlockIndexDB() drops
+    // even if it fails, so files are only deleted after the write that marks them pruned.
+    const auto files_to_unlink{WITH_LOCK(m_blockfile_mutex, return std::exchange(m_files_to_unlink, {}))};
+    // Then update all block file information (which may refer to block and undo files).
+    {
+        LOG_TIME_MILLIS_WITH_CATEGORY("write block index to disk", BCLog::BENCH);
+
+        WriteBlockIndexDB();
+    }
+    // Finally remove any pruned files
+    if (!files_to_unlink.empty()) {
+        LOG_TIME_MILLIS_WITH_CATEGORY("unlink pruned files", BCLog::BENCH);
+
+        UnlinkPrunedFiles(files_to_unlink);
+    }
+    return result;
 }
 
 void BlockManager::UnlinkPrunedFiles(const std::set<int>& setFilesToPrune) const
