@@ -101,6 +101,20 @@ struct PruneLockInfo {
  *  noticeably interfere with the pruning mechanism. */
 inline constexpr int PRUNE_LOCK_BUFFER{10};
 
+/** Non-negative height range for a manual prune. */
+struct ManualPruneLimits {
+    int min_height; //!< Lowest height a pruned file may contain
+    int max_height; //!< Highest height a pruned file may contain
+};
+
+/** Non-negative height range and sizes for pruning below a target. */
+struct TargetPruneLimits {
+    int min_height;       //!< Lowest height a pruned file may contain
+    int max_height;       //!< Highest height a pruned file may contain
+    uint64_t target;      //!< Blocks-dir usage target in bytes
+    uint64_t extra_space; //!< Extra space to free below the target when pruning
+};
+
 enum BlockfileType {
     // Values used as array indexes - do not change carelessly.
     NORMAL = 0,
@@ -500,33 +514,21 @@ private:
     [[nodiscard]] kernel::FlushResult<> FlushChainstateBlockFile(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !m_blockfile_mutex);
     [[nodiscard]] util::Result<void, kernel::AbortFailure> FindUndoPos(BlockValidationState& state, int nFile, FlatFilePos& pos, uint64_t nAddSize) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, m_blockfile_mutex);
 
-    /* Calculate the block/rev files to delete based on height specified by user with RPC command pruneblockchain */
+    /** Mark the files whose blocks all lie within `limits` as pruned. */
     void FindFilesToPruneManual(
         std::set<int>& setFilesToPrune,
-        int nManualPruneHeight,
-        const Chainstate& chain) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
+        ManualPruneLimits limits) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
 
     /**
-     * Prune block and undo files (blk???.dat and rev???.dat) so that the disk space used is less than a user-defined target.
-     * The user sets the target (in MB) on the command line or in config file.  This will be run on startup and whenever new
-     * space is allocated in a block or undo file, staying below the target. Changing back to unpruned requires a reindex
-     * (which in this case means the blockchain must be re-downloaded.)
-     *
-     * Pruning functions are called from FlushStateToDisk when the m_check_for_pruning flag has been set.
+     * Prune block and undo files (blk???.dat and rev???.dat) so that the disk space used is less than `limits.target`.
      * Block and undo files are deleted in lock-step (when blk00003.dat is deleted, so is rev00003.dat.)
-     * Pruning cannot take place until the longest chain is at least a certain length (CChainParams::nPruneAfterHeight).
-     * Pruning will never delete a block within a defined distance (currently 288) from the active chain's tip.
      * The block index is updated by unsetting HAVE_DATA and HAVE_UNDO for any blocks that were stored in the deleted files.
-     * A db flag records the fact that at least some block files have been pruned.
      *
      * @param[out]   setFilesToPrune   The set of file indices that can be unlinked will be returned
-     * @param        last_prune        The last height we're able to prune, according to the prune locks
      */
     void FindFilesToPrune(
         std::set<int>& setFilesToPrune,
-        int last_prune,
-        const Chainstate& chain,
-        ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
+        TargetPruneLimits limits) EXCLUSIVE_LOCKS_REQUIRED(!m_blockfile_mutex, !m_index_mutex);
 
     mutable Mutex m_blockfile_mutex;
     //! Since assumedvalid chainstates may be syncing a range of the chain that is very
