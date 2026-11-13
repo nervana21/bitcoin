@@ -58,6 +58,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -668,6 +669,8 @@ struct BlockMan {
     const bool m_wipe_block_tree_db;
     //! Set by the first chainstate manager created with this block manager, which loads its block index
     std::atomic<bool> m_used{false};
+    //! That chainstate manager while it exists. It decides what may be pruned.
+    ChainstateManager* m_chainman GUARDED_BY(::cs_main){nullptr};
 
     BlockMan(std::shared_ptr<const Context> context, const kernel::BlockManager::Options& options)
         : m_context{std::move(context)},
@@ -1575,6 +1578,20 @@ void btck_block_manager_options_update_wipe_block_tree_db(btck_BlockManagerOptio
     opts.m_blockman_options.wipe_block_tree_data = wipe_block_tree_db == 1;
 }
 
+void btck_block_manager_options_update_prune(btck_BlockManagerOptions* blockman_opts, int prune)
+{
+    auto& opts{btck_BlockManagerOptions::get(blockman_opts)};
+    LOCK(opts.m_mutex);
+    opts.m_blockman_options.prune_target = prune == 1 ? kernel::BlockManager::PRUNE_TARGET_MANUAL : 0;
+}
+
+void btck_block_manager_options_update_fast_prune(btck_BlockManagerOptions* blockman_opts, int fast_prune)
+{
+    auto& opts{btck_BlockManagerOptions::get(blockman_opts)};
+    LOCK(opts.m_mutex);
+    opts.m_blockman_options.fast_prune = fast_prune == 1;
+}
+
 void btck_block_manager_options_destroy(btck_BlockManagerOptions* options)
 {
     delete options;
@@ -1595,6 +1612,50 @@ btck_BlockManager* btck_block_manager_create(const btck_BlockManagerOptions* blo
 void btck_block_manager_destroy(btck_BlockManager* block_manager)
 {
     delete block_manager;
+}
+
+int btck_block_manager_prune_up_to_height(btck_BlockManager* block_manager, int32_t height, btck_PruneStatus* status)
+{
+    if (status) *status = btck_PruneStatus_OK;
+    auto& holder{*btck_BlockManager::get(block_manager)};
+    kernel::BlockManager& blockman{holder.m_blockman};
+    if (!blockman.IsPruneMode()) {
+        LogError(holder.m_context->m_log, "Failed to prune: pruning is not enabled.");
+        return -1;
+    }
+
+    LOCK(::cs_main);
+    if (!holder.m_chainman) {
+        LogError(holder.m_context->m_log, "Failed to prune: no chainstate manager uses this block manager.");
+        return -1;
+    }
+    Chainstate& chainstate{holder.m_chainman->ActiveChainstate()};
+    const auto last_prune{blockman.BeginManualPrune(chainstate.m_chain.Height())};
+    if (!last_prune) return 0;
+    const auto [min_height, max_height]{chainstate.GetPruneRange(std::min(height, *last_prune))};
+    if (max_height < 1) return 0;
+
+    // Pruning does not write the chainstate, so keep the blocks the chainstate
+    // on disk may still need after an unclean shutdown, including those it
+    // would disconnect if it was flushed on a chain that has since reorged.
+    const CBlockIndex* flushed{chainstate.GetLastFlushedBlock()};
+    const int flushed_height{flushed ? Assert(chainstate.m_chain.FindFork(*flushed))->nHeight : -1};
+    if (flushed_height < max_height && status) *status = btck_PruneStatus_NEEDS_FLUSH;
+    const int prune_height{std::min(max_height, flushed_height)};
+    if (prune_height < 1) return 0;
+
+    std::set<int> files_to_prune;
+    blockman.FindFilesToPruneManual(files_to_prune, {.min_height = min_height, .max_height = prune_height});
+    if (files_to_prune.empty()) return 0;
+    blockman.SetHavePruned();
+    auto written{blockman.WriteBlockStorage(chainstate.m_chain.Height(), files_to_prune)};
+    if (!written) {
+        // LowDiskSpace is carried as AbortFailure; flush failures are plain Error.
+        NotifyFatalAbort(holder.m_chainman->GetNotifications(), written);
+        LogError(holder.m_context->m_log, "Failed to prune: writing block storage failed.");
+        return -1;
+    }
+    return 0;
 }
 
 btck_ChainstateManagerOptions* btck_chainstate_manager_options_create(const btck_Context* context, const char* data_dir, size_t data_dir_len)
@@ -1744,6 +1805,7 @@ btck_ChainstateManager* btck_chainstate_manager_create(
         return nullptr;
     }
 
+    WITH_LOCK(::cs_main, blockman->m_chainman = chainman.get());
     return btck_ChainstateManager::create(blockman, std::move(chainman), opts.m_context);
 }
 
@@ -1837,6 +1899,7 @@ void btck_chainstate_manager_destroy(btck_ChainstateManager* chainman)
             }
             chainstate->ResetCoinsViews();
         }
+        btck_ChainstateManager::get(chainman).m_blockman->m_chainman = nullptr;
     }
 
     delete chainman;
