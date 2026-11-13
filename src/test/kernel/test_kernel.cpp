@@ -2502,6 +2502,60 @@ bool DoorObsEqual(const DoorObs& a, const DoorObs& b)
 
 } // namespace
 
+BOOST_AUTO_TEST_CASE(btck_chainstate_manager_reset_block_index_tests)
+{
+    auto notifications{std::make_shared<TestKernelNotifications>()};
+    auto context{create_context(notifications, ChainType::REGTEST)};
+
+    Block block0{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[0])};
+    BlockHeader h0{block0.GetHeader()};
+    Block block1{hex_string_to_byte_vec(REGTEST_BLOCK_DATA[1])};
+    BlockHeader h1{block1.GetHeader()};
+    constexpr std::chrono::seconds max_time{std::numeric_limits<uint32_t>::max()};
+
+    // Fresh manager baseline (warmup h0 then subject h1). Destroy before the
+    // reuse manager — sole validation mutex owner forbids two live CSMs.
+    DoorObs baseline;
+    {
+        auto fresh_directory{TestDirectory{"reset_block_index_fresh"}};
+        auto fresh_blockman{create_block_manager(fresh_directory, /*reindex=*/false, context)};
+        auto fresh{create_chainman(
+            fresh_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, fresh_blockman)};
+        fresh->SetClockTime(max_time);
+        BOOST_CHECK(ObserveAcceptHeader(*fresh, h0).accept);
+        baseline = ObserveAcceptHeader(*fresh, h1);
+        BOOST_CHECK(baseline.accept);
+        BOOST_CHECK_EQUAL(fresh->GetBlockIndexSize(), 3);
+    }
+
+    // Live reuse. Accept the same sequence, reset, accept again.
+    auto reuse_directory{TestDirectory{"reset_block_index_reuse"}};
+    auto reuse_blockman{create_block_manager(reuse_directory, /*reindex=*/false, context)};
+    auto reuse{create_chainman(
+        reuse_directory, /*wipe_chainstate=*/false, /*chainstate_db_in_memory=*/true, context, reuse_blockman)};
+    reuse->SetClockTime(max_time);
+    BOOST_CHECK(ObserveAcceptHeader(*reuse, h0).accept);
+    const DoorObs first{ObserveAcceptHeader(*reuse, h1)};
+    BOOST_CHECK(DoorObsEqual(first, baseline));
+    BOOST_CHECK_EQUAL(reuse->GetBlockIndexSize(), 3);
+
+    BOOST_REQUIRE(reuse->ResetBlockIndex());
+    BOOST_CHECK_EQUAL(reuse->GetBlockIndexSize(), 1);
+    BOOST_CHECK_EQUAL(reuse->GetBestEntry().GetHeight(), 0);
+
+    reuse->SetClockTime(max_time);
+    BOOST_CHECK(ObserveAcceptHeader(*reuse, h0).accept);
+    const DoorObs second{ObserveAcceptHeader(*reuse, h1)};
+    BOOST_CHECK(DoorObsEqual(second, baseline));
+    BOOST_CHECK_EQUAL(reuse->GetBlockIndexSize(), 3);
+
+    // Idempotent on genesis-only.
+    BOOST_REQUIRE(reuse->ResetBlockIndex());
+    BOOST_CHECK_EQUAL(reuse->GetBlockIndexSize(), 1);
+    BOOST_REQUIRE(reuse->ResetBlockIndex());
+    BOOST_CHECK_EQUAL(reuse->GetBlockIndexSize(), 1);
+}
+
 BOOST_AUTO_TEST_CASE(kernel_door_vectors_accept_header_dump)
 {
     const char* out_dir_env = std::getenv("KERNEL_DOOR_VECTORS_DUMP");
