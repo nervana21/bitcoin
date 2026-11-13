@@ -1391,12 +1391,32 @@ public:
     }
 };
 
+class BlockManagerOptions : public UniqueHandle<btck_BlockManagerOptions, btck_block_manager_options_destroy>
+{
+public:
+    BlockManagerOptions(const Context& context, std::string_view data_dir, std::string_view blocks_dir)
+        : UniqueHandle{btck_block_manager_options_create(
+              context.get(), data_dir.data(), data_dir.length(), blocks_dir.data(), blocks_dir.length())}
+    {
+    }
+
+    bool SetReadOnly(bool read_only)
+    {
+        return btck_block_manager_options_set_read_only(get(), read_only ? 1 : 0) == 0;
+    }
+
+    void UpdateWipeBlockTreeDb(bool wipe_block_tree_db)
+    {
+        btck_block_manager_options_update_wipe_block_tree_db(get(), wipe_block_tree_db);
+    }
+};
+
 class ChainstateManagerOptions : public UniqueHandle<btck_ChainstateManagerOptions, btck_chainstate_manager_options_destroy>
 {
 public:
-    ChainstateManagerOptions(const Context& context, std::string_view data_dir, std::string_view blocks_dir)
+    ChainstateManagerOptions(const Context& context, std::string_view data_dir)
         : UniqueHandle{btck_chainstate_manager_options_create(
-              context.get(), data_dir.data(), data_dir.length(), blocks_dir.data(), blocks_dir.length())}
+              context.get(), data_dir.data(), data_dir.length())}
     {
     }
 
@@ -1410,9 +1430,9 @@ public:
         return btck_chainstate_manager_options_set_database_cache_bytes(get(), database_cache_bytes) == 0;
     }
 
-    bool SetWipeDbs(bool wipe_block_tree, bool wipe_chainstate)
+    void UpdateWipeChainstateDb(bool wipe_chainstate_db)
     {
-        return btck_chainstate_manager_options_set_wipe_dbs(get(), wipe_block_tree, wipe_chainstate) == 0;
+        btck_chainstate_manager_options_update_wipe_chainstate_db(get(), wipe_chainstate_db);
     }
 
     bool SetReadOnly(bool read_only)
@@ -1571,11 +1591,32 @@ public:
     virtual std::optional<Coin> FetchCoin(OutPointView out_point) = 0;
 };
 
+class BlockManager : public UniqueHandle<btck_BlockManager, btck_block_manager_destroy>
+{
+public:
+    explicit BlockManager(const BlockManagerOptions& block_manager_opts)
+        : UniqueHandle{btck_block_manager_create(block_manager_opts.get())}
+    {
+    }
+
+    std::optional<Block> ReadBlock(const BlockTreeEntry& entry) const
+    {
+        auto block{btck_block_read(get(), entry.get())};
+        if (!block) return std::nullopt;
+        return block;
+    }
+
+    BlockSpentOutputs ReadBlockSpentOutputs(const BlockTreeEntry& entry) const
+    {
+        return btck_block_spent_outputs_read(get(), entry.get());
+    }
+};
+
 class ChainMan : UniqueHandle<btck_ChainstateManager, btck_chainstate_manager_destroy>
 {
 public:
-    ChainMan(const Context& context, const ChainstateManagerOptions& chainman_opts)
-        : UniqueHandle{btck_chainstate_manager_create(chainman_opts.get())}
+    ChainMan(const Context& context, const ChainstateManagerOptions& chainman_opts, BlockManager& block_manager)
+        : UniqueHandle{btck_chainstate_manager_create(chainman_opts.get(), block_manager.get())}
     {
     }
 
@@ -1695,18 +1736,6 @@ public:
     bool IsInitialBlockDownload() const
     {
         return btck_chainstate_manager_is_initial_block_download(get()) != 0;
-    }
-
-    std::optional<Block> ReadBlock(const BlockTreeEntry& entry) const
-    {
-        auto block{btck_block_read(get(), entry.get())};
-        if (!block) return std::nullopt;
-        return block;
-    }
-
-    BlockSpentOutputs ReadBlockSpentOutputs(const BlockTreeEntry& entry) const
-    {
-        return btck_block_spent_outputs_read(get(), entry.get());
     }
 };
 

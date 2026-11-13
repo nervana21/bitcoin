@@ -221,14 +221,27 @@ typedef struct btck_Context btck_Context;
  * Opaque data structure for holding a block tree entry.
  *
  * This is a pointer to an element in the block index currently in memory of
- * the chainstate manager. It is valid for the lifetime of the chainstate
- * manager it was retrieved from. The entry is part of a tree-like structure
+ * the block manager. It is valid for the lifetime of the block manager of the
+ * chainstate manager it was retrieved from, which can be longer than that of
+ * the chainstate manager itself. The entry is part of a tree-like structure
  * that is maintained internally. Every entry, besides the genesis, points to a
  * single parent. Multiple entries may share a parent, thus forming a tree.
  * Each entry corresponds to a single block and may be used to retrieve its
  * data and validation status.
  */
 typedef struct btck_BlockTreeEntry btck_BlockTreeEntry;
+
+/**
+ * Opaque data structure for holding options for creating a new block manager.
+ */
+typedef struct btck_BlockManagerOptions btck_BlockManagerOptions;
+
+/**
+ * Opaque data structure for holding a block manager, which stores blocks and
+ * their spent outputs. It is passed to the chainstate manager that validates
+ * blocks into it.
+ */
+typedef struct btck_BlockManager btck_BlockManager;
 
 /**
  * Opaque data structure for holding options for creating a new chainstate
@@ -1652,6 +1665,86 @@ BITCOINKERNEL_API const btck_BlockTreeEntry* btck_block_tree_entry_get_ancestor(
 
 ///@}
 
+/** @name BlockManagerOptions
+ * Functions for working with block manager options.
+ */
+///@{
+
+/**
+ * @brief Create options for the block manager.
+ *
+ * @param[in] context          Non-null, the created options and through it the block manager will
+ *                             associate with this kernel context for the duration of their lifetimes.
+ * @param[in] data_directory   Path string of the directory containing the block tree database in
+ *                             blocks/index. If the directory does not exist yet, it will be created.
+ * @param[in] blocks_directory Path string of the directory containing the block data. If the directory
+ *                             does not exist yet, it will be created.
+ * @return                     The allocated block manager options, or null on error (e.g. if a path is invalid).
+ */
+BITCOINKERNEL_API btck_BlockManagerOptions* BITCOINKERNEL_WARN_UNUSED_RESULT btck_block_manager_options_create(
+    const btck_Context* context,
+    const char* data_directory,
+    size_t data_directory_len,
+    const char* blocks_directory,
+    size_t blocks_directory_len) BITCOINKERNEL_ARG_NONNULL(1);
+
+/**
+ * @brief Open the block tree without taking its writer lock.
+ *
+ * Writes, wipes, and migration are refused. The option cannot be combined with
+ * a wipe.
+ *
+ * @param[in] block_manager_options Non-null.
+ * @param[in] read_only             1 to open read-only, 0 to open for write.
+ * @return                          0 if the set was successful, non-zero if it conflicts.
+ */
+BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_block_manager_options_set_read_only(
+    btck_BlockManagerOptions* block_manager_options,
+    int read_only) BITCOINKERNEL_ARG_NONNULL(1);
+
+/**
+ * @brief Sets wipe block tree db in the options. The block tree db is wiped
+ * when the block manager is created. The chainstate manager the block manager
+ * is passed to then wipes its chainstate db too, and calling
+ * @ref btck_chainstate_manager_import_blocks on it triggers a full reindex.
+ *
+ * @param[in] block_manager_options Non-null, created by @ref btck_block_manager_options_create.
+ * @param[in] wipe_block_tree_db    Set wipe block tree db.
+ */
+BITCOINKERNEL_API void btck_block_manager_options_update_wipe_block_tree_db(
+    btck_BlockManagerOptions* block_manager_options,
+    int wipe_block_tree_db) BITCOINKERNEL_ARG_NONNULL(1);
+
+/**
+ * Destroy the block manager options.
+ */
+BITCOINKERNEL_API void btck_block_manager_options_destroy(btck_BlockManagerOptions* block_manager_options);
+
+///@}
+
+/** @name BlockManager
+ * Functions for block storage.
+ */
+///@{
+
+/**
+ * @brief Create a block manager, which opens the block tree database. Pass it
+ * to @ref btck_chainstate_manager_create to load its block index.
+ *
+ * @param[in] block_manager_options Non-null, created by @ref btck_block_manager_options_create.
+ * @return                          The allocated block manager, or null on error.
+ */
+BITCOINKERNEL_API btck_BlockManager* BITCOINKERNEL_WARN_UNUSED_RESULT btck_block_manager_create(
+    const btck_BlockManagerOptions* block_manager_options) BITCOINKERNEL_ARG_NONNULL(1);
+
+/**
+ * Destroy the block manager. A chainstate manager created with it keeps using
+ * it until that chainstate manager is destroyed too.
+ */
+BITCOINKERNEL_API void btck_block_manager_destroy(btck_BlockManager* block_manager);
+
+///@}
+
 /** @name ChainstateManagerOptions
  * Functions for working with chainstate manager options.
  */
@@ -1660,20 +1753,16 @@ BITCOINKERNEL_API const btck_BlockTreeEntry* btck_block_tree_entry_get_ancestor(
 /**
  * @brief Create options for the chainstate manager.
  *
- * @param[in] context          Non-null, the created options and through it the chainstate manager will
- *                             associate with this kernel context for the duration of their lifetimes.
- * @param[in] data_directory   Path string of the directory containing the chainstate data. If the directory
- *                             does not exist yet, it will be created.
- * @param[in] blocks_directory Path string of the directory containing the block data. If the directory
- *                             does not exist yet, it will be created.
- * @return                     The allocated chainstate manager options, or null on error (e.g. if a path is invalid).
+ * @param[in] context        Non-null, the created options and through it the chainstate manager will
+ *                           associate with this kernel context for the duration of their lifetimes.
+ * @param[in] data_directory Path string of the directory containing the chainstate data. If the directory
+ *                           does not exist yet, it will be created.
+ * @return                   The allocated chainstate manager options, or null on error (e.g. if a path is invalid).
  */
 BITCOINKERNEL_API btck_ChainstateManagerOptions* BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_options_create(
     const btck_Context* context,
     const char* data_directory,
-    size_t data_directory_len,
-    const char* blocks_directory,
-    size_t blocks_directory_len) BITCOINKERNEL_ARG_NONNULL(1);
+    size_t data_directory_len) BITCOINKERNEL_ARG_NONNULL(1);
 
 /**
  * @brief Set the number of available worker threads used during validation.
@@ -1690,9 +1779,9 @@ BITCOINKERNEL_API void btck_chainstate_manager_options_set_worker_threads_num(
 /**
  * @brief Set the total database cache used by the chainstate manager.
  *
- * The total cache is split internally between the block tree database,
- * chainstate database, and in-memory coins cache. If this function is not
- * called, the total cache defaults to 450 MiB.
+ * The total cache is split internally between the chainstate database and
+ * in-memory coins cache. If this function is not called, the total cache
+ * defaults to 450 MiB.
  *
  * @param[in] chainstate_manager_options Non-null, options to be set.
  * @param[in] database_cache_bytes       The total database cache size in bytes. Values below 4 MiB are rejected.
@@ -1704,27 +1793,27 @@ BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_o
     uint64_t database_cache_bytes) BITCOINKERNEL_ARG_NONNULL(1);
 
 /**
- * @brief Sets wipe db in the options. In combination with calling
- * @ref btck_chainstate_manager_import_blocks this triggers either a full reindex,
- * or a reindex of just the chainstate database.
+ * @brief Sets wipe chainstate db in the options. In combination with calling
+ * @ref btck_chainstate_manager_import_blocks this triggers a reindex of the
+ * chainstate database. If the block manager wipes its block tree db, the
+ * chainstate db is wiped regardless, see
+ * @ref btck_block_manager_options_update_wipe_block_tree_db.
  *
  * @param[in] chainstate_manager_options Non-null, created by @ref btck_chainstate_manager_options_create.
- * @param[in] wipe_block_tree_db         Set wipe block tree db. Should only be 1 if wipe_chainstate_db is 1 too.
  * @param[in] wipe_chainstate_db         Set wipe chainstate db.
- * @return                               0 if the set was successful, non-zero if the set failed.
  * @note                                 When a wipe is set, the caller must invoke @ref btck_chainstate_manager_import_blocks
  *                                       on the resulting chainstate manager before using it for anything else.
  */
-BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_options_set_wipe_dbs(
+BITCOINKERNEL_API void btck_chainstate_manager_options_update_wipe_chainstate_db(
     btck_ChainstateManagerOptions* chainstate_manager_options,
-    int wipe_block_tree_db,
     int wipe_chainstate_db) BITCOINKERNEL_ARG_NONNULL(1);
 
 /**
- * @brief Open the block tree and coins store without taking their writer locks.
+ * @brief Open the coins store without taking its writer lock.
  *
- * Writes, wipes, migration, and genesis creation are refused. The option cannot
- * be combined with a wipe or an in-memory coins database.
+ * Writes, wipes, and genesis creation are refused. The option cannot be
+ * combined with a wipe or an in-memory coins database. A read-only block
+ * manager also forces chainstate load options to read-only.
  *
  * @param[in] chainstate_manager_options Non-null.
  * @param[in] read_only                  1 to open read-only, 0 to open for write.
@@ -1774,11 +1863,19 @@ BITCOINKERNEL_API void btck_chainstate_manager_options_destroy(btck_ChainstateMa
  * validation tasks as well as for retrieving data from the chain and
  * interacting with its chainstate and indexes.
  *
+ * The chainstate manager loads the block index into the block manager and
+ * keeps the block manager until it is destroyed itself, so the block manager
+ * may be destroyed first. The block manager must use the same context as the
+ * options. If it does, it can only be passed to one chainstate manager, even
+ * if creating that chainstate manager fails.
+ *
  * @param[in] chainstate_manager_options Non-null, created by @ref btck_chainstate_manager_options_create.
+ * @param[in] block_manager              Non-null, created by @ref btck_block_manager_create.
  * @return                               The allocated chainstate manager, or null on error.
  */
 BITCOINKERNEL_API btck_ChainstateManager* BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_create(
-    const btck_ChainstateManagerOptions* chainstate_manager_options) BITCOINKERNEL_ARG_NONNULL(1);
+    const btck_ChainstateManagerOptions* chainstate_manager_options,
+    btck_BlockManager* block_manager) BITCOINKERNEL_ARG_NONNULL(1, 2);
 
 /**
  * @brief Get the btck_BlockTreeEntry whose associated btck_BlockHeader has the most
@@ -2038,12 +2135,12 @@ BITCOINKERNEL_API void btck_chainstate_manager_destroy(btck_ChainstateManager* c
  * @brief Reads the block the passed in block tree entry points to from disk and
  * returns it.
  *
- * @param[in] chainstate_manager Non-null.
- * @param[in] block_tree_entry   Non-null.
- * @return                       The read out block, or null on error.
+ * @param[in] block_manager    Non-null.
+ * @param[in] block_tree_entry Non-null, from the block index of block_manager.
+ * @return                     The read out block, or null on error.
  */
 BITCOINKERNEL_API btck_Block* BITCOINKERNEL_WARN_UNUSED_RESULT btck_block_read(
-    const btck_ChainstateManager* chainstate_manager,
+    const btck_BlockManager* block_manager,
     const btck_BlockTreeEntry* block_tree_entry) BITCOINKERNEL_ARG_NONNULL(1, 2);
 
 /**
@@ -2271,12 +2368,12 @@ BITCOINKERNEL_API int btck_chain_contains(
  * @brief Reads the block spent coins data the passed in block tree entry points to from
  * disk and returns it.
  *
- * @param[in] chainstate_manager Non-null.
- * @param[in] block_tree_entry   Non-null.
- * @return                       The read out block spent outputs, or null on error.
+ * @param[in] block_manager    Non-null.
+ * @param[in] block_tree_entry Non-null, from the block index of block_manager.
+ * @return                     The read out block spent outputs, or null on error.
  */
 BITCOINKERNEL_API btck_BlockSpentOutputs* BITCOINKERNEL_WARN_UNUSED_RESULT btck_block_spent_outputs_read(
-    const btck_ChainstateManager* chainstate_manager,
+    const btck_BlockManager* block_manager,
     const btck_BlockTreeEntry* block_tree_entry) BITCOINKERNEL_ARG_NONNULL(1, 2);
 
 /**
