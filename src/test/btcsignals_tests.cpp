@@ -90,19 +90,25 @@ BOOST_AUTO_TEST_CASE(disconnects)
  */
 BOOST_AUTO_TEST_CASE(callback_destruction)
 {
-    // With no disconnect, callbacks are destroyed with the signal.
+    // Scenario A: throw away the subscription card, never call disconnect().
+    // Closing the newspaper office (signal out of scope) must still tear down
+    // the idle subscriber house. The office owns the route list, not the card.
     std::weak_ptr<int> weak0;
     {
         btcsignals::signal<void()> sig0;
         auto state0{std::make_shared<int>(0)};
+        // weak0 watches the captured int so we see when the house falls.
         weak0 = state0;
+        // Discard the returned card on purpose: no card outlives office sig0.
         sig0.connect([state0 = std::move(state0)] {});
         BOOST_CHECK(!weak0.expired());
     }
+    // Office closed: ~signal cancels holders, idle house falls, weak0 expires.
     BOOST_CHECK(weak0.expired());
 
-    // disconnect() destroys the callback immediately, even while a connection
-    // handle is still held.
+    // Scenario B: cancel from the card while the card is still held (#36011).
+    // disconnect() must drop the idle house immediately even though conn1
+    // still exists as a cancelled subscription card.
     btcsignals::signal<void()> sig1;
     auto state1{std::make_shared<int>(0)};
     std::weak_ptr<int> weak1{state1};
@@ -110,6 +116,27 @@ BOOST_AUTO_TEST_CASE(callback_destruction)
     BOOST_CHECK(!weak1.expired());
     conn1.disconnect();
     BOOST_CHECK(weak1.expired());
+
+    // Scenario C (this PR / Ofsky 2): keep the subscription card after the
+    // newspaper office is torn down, and never cancel from the card. Closing
+    // the office must still cancel the card and drop the idle house. Before
+    // this PR the surviving card stayed stamped active and kept the house up.
+    std::weak_ptr<int> weak2;
+    // Empty card; filled inside the scope below, then read after office dies.
+    btcsignals::connection conn2;
+    {
+        btcsignals::signal<void()> sig2;
+        auto state2{std::make_shared<int>(0)};
+        weak2 = state2;
+        // Move state2 into the lambda so only the house holds the strong ref.
+        // conn2 shares liveness with the route entry inside office sig2.
+        conn2 = sig2.connect([state2 = std::move(state2)] {});
+        BOOST_CHECK(!weak2.expired());
+    }
+    // ~signal cancelled every card on the route list: house gone, weak2 expired.
+    BOOST_CHECK(weak2.expired());
+    // Surviving card must not claim it is still subscribed to a closed office.
+    BOOST_CHECK(!conn2.connected());
 }
 
 /* A callback that disconnects itself during emission remains valid until its

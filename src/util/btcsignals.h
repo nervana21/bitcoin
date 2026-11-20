@@ -222,7 +222,33 @@ public:
     using result_type = Combiner::result_type;
 
     constexpr signal() noexcept = default;
-    ~signal() = default;
+    // Ofsky 2 (an object outliving what it points to), house/newspaper story:
+    // this signal is the newspaper office. Each connection is a subscription
+    // card. The callback (and its captures) is the subscriber house. Closing
+    // the office must cancel every remaining card. Before this follow-up to
+    // #36011, tearing down the office while a card was still held left that
+    // card stamped active and kept the idle house standing (callback
+    // shared_ptr alive, connected() == true). Cancel every card here so shared
+    // liveness goes null for every surviving card.
+    ~signal()
+    {
+        // Walk every route entry still on the office list (already-cancelled
+        // cards: disconnect() is a cheap no-op once m_callback is already null).
+        for (const auto& holder : m_connections) {
+            // Temporary subscription card that shares liveness with any card
+            // the caller still holds. connection_holder derives from
+            // connection::liveness, so the shared_ptr converts.
+            btcsignals::connection temporary_card{holder};
+            // Cancel: store nullptr into the atomic shared_ptr inside liveness.
+            // That drops the last strong ref to an idle callback (subscriber
+            // house falls; captures destroy) and stamps every copy of the card
+            // cancelled (connected() == false). Empty holder slots stay in
+            // m_connections until a later connect() garbage-collects them; this
+            // loop only clears liveness, it does not erase vector entries
+            // (avoids reshaping the route list mid-teardown).
+            temporary_card.disconnect();
+        }
+    }
 
     /*
      * For simplicity, disable all moving/copying/assigning.
