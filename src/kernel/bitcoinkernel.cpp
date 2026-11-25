@@ -1096,6 +1096,11 @@ void btck_transaction_out_point_destroy(btck_TransactionOutPoint* out_point)
     delete out_point;
 }
 
+btck_Txid* btck_txid_create(const unsigned char txid[32])
+{
+    return btck_Txid::create(Txid::FromUint256(uint256{std::span{txid, 32}}));
+}
+
 btck_Txid* btck_txid_copy(const btck_Txid* txid)
 {
     return btck_Txid::copy(txid);

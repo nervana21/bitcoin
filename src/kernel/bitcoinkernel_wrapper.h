@@ -608,6 +608,11 @@ public:
 class Txid : public Handle<btck_Txid, btck_txid_copy, btck_txid_destroy>, public TxidApi<Txid>
 {
 public:
+    explicit Txid(const unsigned char txid[32])
+        : Handle{btck_txid_create(txid)}
+    {
+    }
+
     Txid(const TxidView& view)
         : Handle(view) {}
 };

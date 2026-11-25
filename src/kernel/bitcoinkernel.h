@@ -2756,6 +2756,15 @@ BITCOINKERNEL_API void btck_transaction_out_point_destroy(btck_TransactionOutPoi
 ///@{
 
 /**
+ * @brief Create a txid from its 32 raw bytes (internal byte order).
+ *
+ * @param[in] txid Non-null 32-byte txid.
+ * @return         The allocated txid. Must be freed with btck_txid_destroy.
+ */
+BITCOINKERNEL_API btck_Txid* BITCOINKERNEL_WARN_UNUSED_RESULT btck_txid_create(
+    const unsigned char txid[32]) BITCOINKERNEL_ARG_NONNULL(1);
+
+/**
  * @brief Copy a txid.
  *
  * @param[in] txid Non-null.
