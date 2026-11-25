@@ -4,6 +4,7 @@
 
 add_library(test_fuzz STATIC EXCLUDE_FROM_ALL
   check_globals.cpp
+  connect_block.cpp
   descriptor.cpp
   mempool.cpp
   net.cpp
