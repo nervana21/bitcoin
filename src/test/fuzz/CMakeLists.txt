@@ -32,6 +32,7 @@ add_executable(fuzz
   coins_view.cpp
   coinscache_sim.cpp
   connect_block.cpp
+  process_new_block.cpp
   connman.cpp
   crypto.cpp
   crypto_aes256.cpp
