@@ -1,0 +1,9 @@
+# bitcoinfuzz additional_context (bitcoinki): host build trees break COPY
+# (overlay chmod / disk blow-up). Image rebuilds kernel itself.
+.git
+build/
+build-*/
+.build/
+**/CMakeFiles/
+*.o
+*.a
