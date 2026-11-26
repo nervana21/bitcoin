@@ -193,6 +193,26 @@ bool Consensus::CheckSigopsBIP54(const CTransaction& tx, const CCoinsViewCache& 
     return true;
 }
 
+bool Consensus::CheckCoinbaseBIP54(const CTransaction& tx, int nHeight, BlockValidationState& state)
+{
+    Assert(tx.IsCoinBase());
+    Assert(!tx.vin.empty());
+    Assert(nHeight > 0);
+
+    if (tx.nLockTime != static_cast<uint32_t>(nHeight - 1)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-locktime", "block height mismatch in coinbase nLockTime");
+    }
+    if (tx.vin[0].nSequence == CTxIn::SEQUENCE_FINAL) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-sequence", "locktime is disabled for coinbase");
+    }
+    return true;
+}
+
+bool Consensus::CheckTxSizeBIP54(const CTransaction& tx)
+{
+    return GetSerializeSize(TX_NO_WITNESS(tx)) != INVALID_TX_NONWITNESS_SIZE;
+}
+
 bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee, bool enforce_bip54)
 {
     // are the actual inputs available?

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+class BlockValidationState;
 class CBlockIndex;
 class CCoinsViewCache;
 class CTransaction;
@@ -24,6 +25,19 @@ namespace Consensus {
  * Check the total number of non-witness sigops across the whole transaction, as per BIP54.
  */
 bool CheckSigopsBIP54(const CTransaction& tx, const CCoinsViewCache& inputs);
+
+/**
+ * Check BIP54 coinbase locktime and sequence rules.
+ * Preconditions: tx.IsCoinBase() is true, tx.vin is non-empty, and nHeight > 0.
+ * Caller enforces deployment activation. Does not include IsFinalTx.
+ */
+[[nodiscard]] bool CheckCoinbaseBIP54(const CTransaction& tx, int nHeight, BlockValidationState& state);
+
+/**
+ * Check BIP54 witness-stripped transaction size rule.
+ * Returns true when the stripped size is not the forbidden 64 bytes.
+ */
+[[nodiscard]] bool CheckTxSizeBIP54(const CTransaction& tx);
 
 /**
  * Check whether all inputs of this transaction are valid (no double spends and amounts)
